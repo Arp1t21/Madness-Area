@@ -20,15 +20,19 @@ public partial class FloatingText : Node2D
 		
 		// Используем fff-forward для цифр урона (как для большого текста)
 		var font = GameResourceCache.GetForwardFont();
-		_label.AddThemeFontOverride("font", font);
+		if (font != null)
+		{
+			_label.AddThemeFontOverride("font", font);
+		}
 		_label.AddThemeFontSizeOverride("font_size", 7);
-		_label.AddThemeConstantOverride("letter_spacing", 1);
 		DungeonVisuals.ApplyPixelOutline(_label, 1, new Color(0.03f, 0.02f, 0.04f, 0.98f), 1, 1);
 		
 		_label.HorizontalAlignment = HorizontalAlignment.Center;
 		_label.VerticalAlignment = VerticalAlignment.Center;
-		// Центрируем текст относительно ноды
-		_label.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.Center);
+		// Центрируем текст относительно Node2D по вычисленному размеру
+		Vector2 labelSize = _label.GetMinimumSize();
+		_label.Size = labelSize;
+		_label.Position = -labelSize * 0.5f;
 		AddChild(_label);
 
 		// Плавный pop + подъем с затуханием

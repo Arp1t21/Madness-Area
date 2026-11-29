@@ -66,6 +66,11 @@ public static class SaveManager
 		bonusAmmoAdded = 0;
 		if (weapon == null || string.IsNullOrEmpty(upgradeId)) return false;
 
+		if (!string.IsNullOrEmpty(weapon.ResourcePath))
+		{
+			GD.PushWarning($"[SaveManager] ApplyUpgradeToWeaponData called on shared resource '{weapon.ResourcePath}'. Call CreateUniqueCopy() first.");
+		}
+
 		var temp = CaptureWeaponStats(weapon);
 		if (!GameLogic.ApplySingleWeaponUpgrade(temp, upgradeId, out bonusAmmoAdded))
 		{
@@ -170,62 +175,164 @@ public static class SaveManager
 		SaveGame(save);
 	}
 
-	public static SaveData LoadSave(string slotId)
+	private static float SanitizeFloat(float val, float fallback, float min = float.NegativeInfinity, float max = float.PositiveInfinity)
 	{
-		string path = $"user://save_{slotId}.json";
-		if (!FileAccess.FileExists(path))
-		{
-			return null;
-		}
+		if (!float.IsFinite(val)) return fallback;
+		return Math.Clamp(val, min, max);
+	}
 
+	private static void NormalizeSaveData(SaveData data, string slotId)
+	{
+		if (data == null) return;
+		data.SlotId = string.IsNullOrEmpty(slotId) ? (data.SlotId ?? "1") : slotId;
+		data.CharacterName = string.IsNullOrWhiteSpace(data.CharacterName) ? "Knight" : data.CharacterName;
+		data.CurrentLevelIndex = Math.Max(1, data.CurrentLevelIndex);
+		data.Coins = Math.Max(0, data.Coins);
+		data.SkillPoints = Math.Max(0, data.SkillPoints);
+		data.Ability1Level = GameLogic.ClampAbilityLevel(data.Ability1Level);
+		data.Ability2Level = GameLogic.ClampAbilityLevel(data.Ability2Level);
+
+		data.CurrentHealth = SanitizeFloat(data.CurrentHealth, 100.0f, 0.0f, 100000.0f);
+		data.CurrentMana = SanitizeFloat(data.CurrentMana, 100.0f, 0.0f, 100000.0f);
+		data.SavedBaseMaxHealth = SanitizeFloat(data.SavedBaseMaxHealth, 0.0f, 0.0f, 100000.0f);
+		data.SavedBaseMaxMana = SanitizeFloat(data.SavedBaseMaxMana, 0.0f, 0.0f, 100000.0f);
+		data.BonusMaxHealth = SanitizeFloat(data.BonusMaxHealth, 0.0f, -1000.0f, 100000.0f);
+		data.BonusMaxMana = SanitizeFloat(data.BonusMaxMana, 0.0f, -1000.0f, 100000.0f);
+		data.BonusHealthRegen = SanitizeFloat(data.BonusHealthRegen, 0.0f, -100.0f, 10000.0f);
+		data.BonusManaRegen = SanitizeFloat(data.BonusManaRegen, 0.0f, -100.0f, 10000.0f);
+		data.BonusMoveSpeed = SanitizeFloat(data.BonusMoveSpeed, 0.0f, -500.0f, 5000.0f);
+		data.PlayedTimeSeconds = SanitizeFloat(data.PlayedTimeSeconds, 0.0f, 0.0f, 1e9f);
+
+		data.WeaponDamageMultiplier = SanitizeFloat(data.WeaponDamageMultiplier, 1.0f, 0.01f, 1000.0f);
+		if (data.WeaponDamageMultiplier <= 0.01f) data.WeaponDamageMultiplier = 1.0f;
+		data.Ability1CooldownScale = SanitizeFloat(data.Ability1CooldownScale, 1.0f, 0.01f, 10.0f);
+		if (data.Ability1CooldownScale <= 0.01f) data.Ability1CooldownScale = 1.0f;
+		data.Ability2CooldownScale = SanitizeFloat(data.Ability2CooldownScale, 1.0f, 0.01f, 10.0f);
+		if (data.Ability2CooldownScale <= 0.01f) data.Ability2CooldownScale = 1.0f;
+		data.Ability1DamageMultiplier = SanitizeFloat(data.Ability1DamageMultiplier, 1.0f, 0.01f, 1000.0f);
+		if (data.Ability1DamageMultiplier <= 0.01f) data.Ability1DamageMultiplier = 1.0f;
+		data.Ability1RadiusMultiplier = SanitizeFloat(data.Ability1RadiusMultiplier, 1.0f, 0.01f, 100.0f);
+		if (data.Ability1RadiusMultiplier <= 0.01f) data.Ability1RadiusMultiplier = 1.0f;
+		data.Ability2DamageMultiplier = SanitizeFloat(data.Ability2DamageMultiplier, 1.0f, 0.01f, 1000.0f);
+		if (data.Ability2DamageMultiplier <= 0.01f) data.Ability2DamageMultiplier = 1.0f;
+		data.Ability2RadiusMultiplier = SanitizeFloat(data.Ability2RadiusMultiplier, 1.0f, 0.01f, 100.0f);
+		if (data.Ability2RadiusMultiplier <= 0.01f) data.Ability2RadiusMultiplier = 1.0f;
+
+		data.WeaponResourcePaths ??= new List<string>();
+		data.WeaponSlotCustomStats ??= new List<SavedWeaponStats>();
+		data.ShopPurchaseCounts ??= new Dictionary<string, int>();
+		data.UnlockedRelics ??= new List<string>();
+	}
+
+	private static SaveData TryLoadSaveFromPath(string path, string slotId)
+	{
+		if (!FileAccess.FileExists(path)) return null;
 		using var file = FileAccess.Open(path, FileAccess.ModeFlags.Read);
 		if (file == null) return null;
 
 		string json = file.GetAsText();
+		if (string.IsNullOrWhiteSpace(json)) return null;
 		try
 		{
 			var data = JsonSerializer.Deserialize<SaveData>(json);
 			if (data != null)
 			{
-				if (data.WeaponDamageMultiplier <= 0.01f) data.WeaponDamageMultiplier = 1.0f;
-				if (data.Ability1CooldownScale <= 0.01f) data.Ability1CooldownScale = 1.0f;
-				if (data.Ability2CooldownScale <= 0.01f) data.Ability2CooldownScale = 1.0f;
-				if (data.Ability1DamageMultiplier <= 0.01f) data.Ability1DamageMultiplier = 1.0f;
-				if (data.Ability1RadiusMultiplier <= 0.01f) data.Ability1RadiusMultiplier = 1.0f;
-				if (data.Ability2DamageMultiplier <= 0.01f) data.Ability2DamageMultiplier = 1.0f;
-				if (data.Ability2RadiusMultiplier <= 0.01f) data.Ability2RadiusMultiplier = 1.0f;
+				NormalizeSaveData(data, slotId);
 			}
 			return data;
 		}
 		catch (Exception e)
 		{
-			GD.PrintErr($"Failed to deserialize save data for slot {slotId}: {e.Message}");
+			GD.PrintErr($"Failed to deserialize save data ({path}): {e.Message}");
 			return null;
 		}
+	}
+
+	public static bool IsSaveCorrupted(string slotId)
+	{
+		string primaryPath = $"user://save_{slotId}.json";
+		string backupPath = $"user://save_{slotId}.json.bak";
+		bool anyFileExists = FileAccess.FileExists(primaryPath) || FileAccess.FileExists(backupPath);
+		if (!anyFileExists) return false;
+		return LoadSave(slotId) == null;
+	}
+
+	public static SaveData LoadSave(string slotId)
+	{
+		string primaryPath = $"user://save_{slotId}.json";
+		SaveData primary = TryLoadSaveFromPath(primaryPath, slotId);
+		if (primary != null) return primary;
+
+		string backupPath = $"user://save_{slotId}.json.bak";
+		SaveData backup = TryLoadSaveFromPath(backupPath, slotId);
+		if (backup != null)
+		{
+			GD.PushWarning($"[SaveManager] Primary save for slot {slotId} was unreadable; recovered from backup.");
+			return backup;
+		}
+		return null;
 	}
 
 	public static void SaveGame(SaveData data)
 	{
 		if (data == null) return;
+		NormalizeSaveData(data, data.SlotId);
 		data.SaveDateString = DateTime.Now.ToString("dd.MM.yyyy HH:mm");
-		string path = $"user://save_{data.SlotId}.json";
-		using var file = FileAccess.Open(path, FileAccess.ModeFlags.Write);
-		if (file == null)
+
+		string json;
+		try
 		{
-			GD.PrintErr($"Failed to open save file for writing: {path} (error: {FileAccess.GetOpenError()})");
+			json = JsonSerializer.Serialize(data);
+		}
+		catch (Exception e)
+		{
+			GD.PrintErr($"Failed to serialize save data for slot {data.SlotId}: {e.Message}");
 			return;
 		}
-		string json = JsonSerializer.Serialize(data);
-		file.StoreString(json);
+
+		string primaryPath = $"user://save_{data.SlotId}.json";
+		string tmpPath = $"user://save_{data.SlotId}.json.tmp";
+		string bakPath = $"user://save_{data.SlotId}.json.bak";
+
+		using (var file = FileAccess.Open(tmpPath, FileAccess.ModeFlags.Write))
+		{
+			if (file == null)
+			{
+				GD.PrintErr($"Failed to open temp save file for writing: {tmpPath} (error: {FileAccess.GetOpenError()})");
+				return;
+			}
+			file.StoreString(json);
+			file.Flush();
+		}
+
+		try
+		{
+			string primaryGlobal = ProjectSettings.GlobalizePath(primaryPath);
+			string tmpGlobal = ProjectSettings.GlobalizePath(tmpPath);
+			string bakGlobal = ProjectSettings.GlobalizePath(bakPath);
+
+			if (System.IO.File.Exists(primaryGlobal))
+			{
+				System.IO.File.Copy(primaryGlobal, bakGlobal, overwrite: true);
+			}
+			System.IO.File.Move(tmpGlobal, primaryGlobal, overwrite: true);
+		}
+		catch (Exception e)
+		{
+			GD.PrintErr($"Atomic save move failed for slot {data.SlotId}: {e.Message}");
+		}
 	}
 
 	public static void DeleteSave(string slotId)
 	{
-		string path = $"user://save_{slotId}.json";
-		if (FileAccess.FileExists(path))
+		foreach (string suffix in new[] { "", ".bak", ".tmp" })
 		{
-			string globalPath = ProjectSettings.GlobalizePath(path);
-			DirAccess.RemoveAbsolute(globalPath);
+			string path = $"user://save_{slotId}.json{suffix}";
+			if (FileAccess.FileExists(path))
+			{
+				string globalPath = ProjectSettings.GlobalizePath(path);
+				DirAccess.RemoveAbsolute(globalPath);
+			}
 		}
 	}
 }

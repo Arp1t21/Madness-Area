@@ -21,7 +21,52 @@ public partial class Level : Node2D
 
 	private int _currentLevelIndex = 1;
 	public int CurrentLevelIndex => _currentLevelIndex;
+	public int FloorGenerationId { get; private set; } = 1;
+	public int MinimapLayoutVersion { get; private set; } = 1;
 	public GameLogic.FloorEventType CurrentFloorEvent { get; private set; } = GameLogic.FloorEventType.None;
+
+	public enum MinimapTileKind : byte
+	{
+		Empty = 0,
+		Floor = 1,
+		Wall = 2,
+		Column = 3
+	}
+
+	public sealed class MinimapLayoutData
+	{
+		public int FloorGenerationId { get; }
+		public int LayoutVersion { get; }
+		public Rect2I Bounds { get; }
+		public int Width => Bounds.Size.X;
+		public int Height => Bounds.Size.Y;
+		public MinimapTileKind[] Tiles { get; }
+
+		public MinimapLayoutData(int floorGenerationId, int layoutVersion, Rect2I bounds, MinimapTileKind[] tiles)
+		{
+			FloorGenerationId = floorGenerationId;
+			LayoutVersion = layoutVersion;
+			Bounds = bounds;
+			Tiles = tiles;
+		}
+
+		public bool ContainsCell(int cellX, int cellY)
+		{
+			return cellX >= Bounds.Position.X && cellX < Bounds.End.X
+				&& cellY >= Bounds.Position.Y && cellY < Bounds.End.Y;
+		}
+
+		public int ToIndex(int cellX, int cellY)
+		{
+			return (cellY - Bounds.Position.Y) * Width + (cellX - Bounds.Position.X);
+		}
+
+		public MinimapTileKind GetTile(int cellX, int cellY)
+		{
+			if (!ContainsCell(cellX, cellY)) return MinimapTileKind.Empty;
+			return Tiles[ToIndex(cellX, cellY)];
+		}
+	}
 	private CanvasModulate _canvasModulate;
 	private readonly List<Node> _arenaProps = new List<Node>();
 	public float LevelPlayedTime { get; private set; } = 0.0f;
@@ -45,10 +90,11 @@ public partial class Level : Node2D
 	private readonly RandomNumberGenerator _rng = new RandomNumberGenerator();
 
 	private double _spikesTimer = 0.0;
-	private double _playerSpikeInvulnerabilityTimer = 0.0;
+	private float _spikeSyncTimer = 0.0f;
 	private readonly Dictionary<long, double> _playerSpikeCooldowns = new Dictionary<long, double>();
 	private readonly Dictionary<ulong, double> _enemySpikeCooldowns = new Dictionary<ulong, double>();
 	private bool _coopPlayersSpawned = false;
+	private int _lastCoopExpectedMonsters = 6;
 	private float _enemySyncTimer = 0.0f;
 	private bool IsCoopSession => NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession;
 	private bool IsServerAuthority => NetworkManager.Instance == null || NetworkManager.Instance.IsServerAuthority;
@@ -88,11 +134,6 @@ public partial class Level : Node2D
 		(new Vector2I(2, 6), 0.15f)
 	};
 
-	private static readonly Vector2I[] WallTiles = new[]
-	{
-		new Vector2I(2, 3)
-	};
-
 	private Vector2I GetRandomFloorTile()
 	{
 		float total = 0f;
@@ -110,11 +151,13 @@ public partial class Level : Node2D
 	public override void _Ready()
 	{
 		AddToGroup("Level");
+		SettingsManager.EnsureLoaded();
 		GameDataRegistry.EnsureVerifiedAtStartup();
 
 		if (SaveManager.CurrentSave != null) {
 			_currentLevelIndex = SaveManager.CurrentSave.CurrentLevelIndex;
 		}
+		bool willGenerateSavedFloor = !IsCoopSession && SaveManager.CurrentSave != null && _currentLevelIndex > 1;
 
 		var mapNode = GetNodeOrNull<Node2D>("Map");
 		if (mapNode != null) {
@@ -135,6 +178,16 @@ public partial class Level : Node2D
 					  GetNodeOrNull<TileMapLayer>("Map/Layer0") ?? 
 					  GetNodeOrNull<TileMapLayer>("Map") ??
 					  GetChildren().Cast<Node>().OfType<TileMapLayer>().FirstOrDefault();
+
+		if (_floorLayer != null)
+		{
+			Rect2I usedRect = _floorLayer.GetUsedRect();
+			if (usedRect.Size.X > 0 && usedRect.Size.Y > 0)
+			{
+				_halfW = Math.Max(Math.Abs(usedRect.Position.X), Math.Abs(usedRect.End.X)) + 1;
+				_halfH = Math.Max(Math.Abs(usedRect.Position.Y), Math.Abs(usedRect.End.Y)) + 1;
+			}
+		}
 
 		_wallsVerticalLayer = GetNodeOrNull<TileMapLayer>("Map/WallsVertical");
 		_wallsHorizontalLayer = GetNodeOrNull<TileMapLayer>("Map/WallHorizontal");
@@ -185,7 +238,10 @@ public partial class Level : Node2D
 		}
 		_occludersContainer = new Node2D { Name = "LightOccluders" };
 		occluderHost.AddChild(_occludersContainer);
-		RebuildLevelOccluders();
+		if (!willGenerateSavedFloor)
+		{
+			RebuildLevelOccluders();
+		}
 
 		// 3. Находим игрока и слой лестницы
 		var templatePlayer = GetNodeOrNull<Player>("Player") ?? GetTree().GetFirstNodeInGroup("Player") as Player;
@@ -208,7 +264,7 @@ public partial class Level : Node2D
 		}
 		_stairsLayer = GetNodeOrNull<TileMapLayer>("Map/Stairs");
 
-		if (_stairsLayer != null) {
+		if (_stairsLayer != null && !willGenerateSavedFloor) {
 			var cells = _stairsLayer.GetUsedCells();
 			if (cells.Count > 0) {
 				_stairsPosition = _stairsLayer.ToGlobal(_stairsLayer.MapToLocal(cells[0]));
@@ -247,7 +303,7 @@ public partial class Level : Node2D
 
 		// Загружаем сохраненную сгенерированную карту: тот же сид -> та же самая арена,
 		// что была до выхода из игры
-		if (!IsCoopSession && SaveManager.CurrentSave != null && _currentLevelIndex > 1)
+		if (willGenerateSavedFloor)
 		{
 			_rng.Seed = SaveManager.CurrentSave.LevelSeed;
 			RollFloorEventOnly();
@@ -304,33 +360,6 @@ public partial class Level : Node2D
 			_rng.Randomize();
 			RollFloorEventOnly();
 			GenerateSpikes();
-		}
-
-		// Скрываем и отключаем дверь полностью
-		var door = GetNodeOrNull<Door>("Map/Door");
-		if (door != null)
-		{
-			door.Hide();
-			door.GlobalPosition = new Vector2(-9999, -9999);
-			foreach (var child in door.GetChildren())
-			{
-				if (child is CollisionShape2D cs) cs.SetDeferred("disabled", true);
-				else if (child is Area2D area)
-				{
-					foreach (var areaChild in area.GetChildren())
-					{
-						if (areaChild is CollisionShape2D acs) acs.SetDeferred("disabled", true);
-					}
-				}
-			}
-		}
-
-		// Заполняем проем двери вертикальной стеной (только на ручном первом уровне,
-		// на сгенерированных эти координаты — середина арены)
-		if (_wallsVerticalLayer != null && _currentLevelIndex == 1)
-		{
-			_wallsVerticalLayer.SetCell(new Vector2I(0, -6), 0, new Vector2I(2, 1));
-			_wallsVerticalLayer.SetCell(new Vector2I(-1, -6), 0, new Vector2I(2, 1));
 			SpawnDungeonTorches();
 		}
 
@@ -601,9 +630,11 @@ public partial class Level : Node2D
 
 		// 3. Переход на следующий уровень (первый уровень сделан вручную, дальше — генерация)
 		_currentLevelIndex++;
+		FloorGenerationId++;
+		ResetSpikesForNewFloor();
 		// Новый сид для новой карты; сохраняем его, чтобы после загрузки сейва
 		// сгенерировалась точно такая же карта
-		_rng.Seed = (ulong)(GD.Randi() << 32) | GD.Randi();
+		_rng.Seed = ((ulong)GD.Randi() << 32) | GD.Randi();
 		RollFloorEventOnly();
 		GenerateRandomLevel();
 		ApplyFloorEventVisuals();
@@ -666,15 +697,20 @@ public partial class Level : Node2D
 		return GameLogic.CalculateWaveEnemyCount(_currentLevelIndex, DifficultyMultiplier);
 	}
 
-	private void GenerateRandomLevel()
+	private void GenerateRandomLevel(int? expectedMonstersOverride = null)
 	{
-		int expectedMonsters = GetExpectedMonsterCount();
+		if (_floorLayer == null) return;
+		int expectedMonsters = expectedMonstersOverride ?? GetExpectedMonsterCount();
 		GD.Print($"Generating Compound Level {_currentLevelIndex} (Monsters: ~{expectedMonsters}, Difficulty: {DifficultyMultiplier:0.00})...");
 
-		// 1. Очистка старых объектов с предыдущего уровня
+		// 1. Очистка старых объектов и эффектов с предыдущего уровня
 		foreach (var child in GetChildren())
 		{
-			if (child is WeaponPickup || child is Coin || child is ManaCrystal || child is SupplyAltar || child is DungeonTorch || child is Enemy || child is Projectile || child is Fireball)
+			if (child is WeaponPickup || child is Coin || child is ManaCrystal || child is SupplyAltar ||
+				child is DungeonTorch || child is Enemy || child is Projectile || child is Fireball ||
+				child is VolatileDeathHazard || child is ExpandingRingVfx || child is FireballExplosion ||
+				child is TelegraphLineNode || child is TelegraphCircleNode || child is TelegraphConeNode ||
+				child is FloatingText)
 			{
 				RemoveChild(child);
 				child.QueueFree();
@@ -694,12 +730,6 @@ public partial class Level : Node2D
 			{
 				child.QueueFree();
 			}
-		}
-
-		var door = GetNodeOrNull<Door>("Map/Door");
-		if (door != null)
-		{
-			door.HideDoor();
 		}
 
 		// 3. Строим составную арену из главного центрального квадрата/прямоугольника
@@ -1086,6 +1116,7 @@ public partial class Level : Node2D
 		InitializeAStarGrid();
 		GenerateSpikes();
 		SpawnDungeonTorches();
+		MinimapLayoutVersion++;
 	}
 
 	private void ClearArenaProps()
@@ -1119,18 +1150,18 @@ public partial class Level : Node2D
 		CurrentFloorEvent = GameLogic.RollFloorEventWithSpike(_currentLevelIndex, eventRoll, spikeRoll);
 	}
 
+	public void RefreshAmbientLighting()
+	{
+		if (_canvasModulate == null || !GodotObject.IsInstanceValid(_canvasModulate)) return;
+		float ambient = CurrentFloorEvent == GameLogic.FloorEventType.PitchBlack
+			? GameLogic.CalculatePitchBlackAmbientLight(SettingsManager.Brightness)
+			: GameLogic.CalculateAmbientLight(SettingsManager.Brightness);
+		_canvasModulate.Color = new Color(ambient, ambient, ambient, 1.0f);
+	}
+
 	private void ApplyFloorEventVisuals()
 	{
-		if (_canvasModulate != null && GodotObject.IsInstanceValid(_canvasModulate))
-		{
-			float ambient = GameLogic.CalculateAmbientLight(SettingsManager.Brightness);
-			if (CurrentFloorEvent == GameLogic.FloorEventType.PitchBlack)
-			{
-				ambient = Mathf.Max(0.20f, ambient * 0.65f);
-			}
-			_canvasModulate.Color = new Color(ambient, ambient, ambient, 1.0f);
-		}
-
+		RefreshAmbientLighting();
 		CallDeferred(nameof(SyncFloorEventToHud));
 	}
 
@@ -1376,6 +1407,46 @@ public partial class Level : Node2D
 		}
 
 		var alivePlayers = IsCoopSession ? NetworkManager.GetAlivePlayers(GetTree()) : null;
+		List<Rect2> coopCameraRects = null;
+		List<Rect2> coopStrictRects = null;
+		if (alivePlayers != null && alivePlayers.Count > 1)
+		{
+			Vector2 padSize = cameraRect.Size;
+			Vector2 strictSize = strictCameraRect.Size;
+			coopCameraRects = new List<Rect2>(alivePlayers.Count);
+			coopStrictRects = new List<Rect2>(alivePlayers.Count);
+			foreach (var ap in alivePlayers)
+			{
+				coopCameraRects.Add(new Rect2(ap.GlobalPosition - padSize * 0.5f, padSize));
+				coopStrictRects.Add(new Rect2(ap.GlobalPosition - strictSize * 0.5f, strictSize));
+			}
+		}
+
+		bool IsInsideAnyCamera(Vector2 candidate, bool strict)
+		{
+			if (strict)
+			{
+				if (strictCameraRect.HasPoint(candidate)) return true;
+				if (coopStrictRects != null)
+				{
+					for (int r = 0; r < coopStrictRects.Count; r++)
+					{
+						if (coopStrictRects[r].HasPoint(candidate)) return true;
+					}
+				}
+				return false;
+			}
+			if (cameraRect.HasPoint(candidate)) return true;
+			if (coopCameraRects != null)
+			{
+				for (int r = 0; r < coopCameraRects.Count; r++)
+				{
+					if (coopCameraRects[r].HasPoint(candidate)) return true;
+				}
+			}
+			return false;
+		}
+
 		bool IsFarFromAlivePlayers(Vector2 candidate)
 		{
 			if (candidate.DistanceTo(playerPos) < minPlayerDist) return false;
@@ -1389,12 +1460,12 @@ public partial class Level : Node2D
 			return true;
 		}
 
-		// 1. Сначала ищем точку строго вне камеры игрока (с запасом) в целевом квадранте
+		// 1. Сначала ищем точку строго вне камер игроков (с запасом) в целевом квадранте
 		for (int i = 0; i < _enemySpawnPositions.Count; i++)
 		{
 			int idx = (_spawnPosIndex + i) % _enemySpawnPositions.Count;
 			Vector2 pos = _enemySpawnPositions[idx];
-			if (cameraRect.HasPoint(pos) || !IsFarFromAlivePlayers(pos)) continue;
+			if (IsInsideAnyCamera(pos, false) || !IsFarFromAlivePlayers(pos)) continue;
 
 			Vector2 rel = pos - playerPos;
 			int quad = (rel.X >= 0 ? 0 : 1) + (rel.Y >= 0 ? 0 : 2);
@@ -1405,12 +1476,12 @@ public partial class Level : Node2D
 			}
 		}
 
-		// 2. Если в целевом квадранте вне камеры точек нет (например, игрок стоит у стены), берем любую точку вне камеры
+		// 2. Если в целевом квадранте вне камер точек нет, берем любую точку вне камер
 		for (int i = 0; i < _enemySpawnPositions.Count; i++)
 		{
 			int idx = (_spawnPosIndex + i) % _enemySpawnPositions.Count;
 			Vector2 pos = _enemySpawnPositions[idx];
-			if (!cameraRect.HasPoint(pos) && IsFarFromAlivePlayers(pos))
+			if (!IsInsideAnyCamera(pos, false) && IsFarFromAlivePlayers(pos))
 			{
 				_spawnPosIndex = (idx + 1) % _enemySpawnPositions.Count;
 				return pos;
@@ -1422,7 +1493,7 @@ public partial class Level : Node2D
 		{
 			int idx = (_spawnPosIndex + i) % _enemySpawnPositions.Count;
 			Vector2 pos = _enemySpawnPositions[idx];
-			if (!strictCameraRect.HasPoint(pos) && IsFarFromAlivePlayers(pos))
+			if (!IsInsideAnyCamera(pos, true) && IsFarFromAlivePlayers(pos))
 			{
 				_spawnPosIndex = (idx + 1) % _enemySpawnPositions.Count;
 				return pos;
@@ -1550,18 +1621,6 @@ public partial class Level : Node2D
 				{
 					_astarGrid.SetPointSolid(cell, true);
 				}
-			}
-		}
-
-		// Заполняем закрытые двери как препятствия
-		foreach (Node node in GetTree().GetNodesInGroup("Door"))
-		{
-			if (node is Door door && !door.IsOpen)
-			{
-				SetCellSolid(door.GlobalPosition + new Vector2(-8, -8), true);
-				SetCellSolid(door.GlobalPosition + new Vector2(8, -8), true);
-				SetCellSolid(door.GlobalPosition + new Vector2(-8, 8), true);
-				SetCellSolid(door.GlobalPosition + new Vector2(8, 8), true);
 			}
 		}
 	}
@@ -1776,6 +1835,11 @@ public partial class Level : Node2D
 			MusicManager.Instance?.PlayMusic("res://assets/sounds/doom_10. Ties That Bind.mp3");
 		}
 
+		if (IsCoopSession && IsServerAuthority)
+		{
+			SyncEnemiesBatchOnServer((float)delta);
+		}
+
 		if (_spikesLayer == null) return;
 
 		if (_playerSpikeCooldowns.Count > 0)
@@ -1803,6 +1867,15 @@ public partial class Level : Node2D
 		}
 
 		_spikesTimer += delta;
+		if (IsCoopSession && IsServerAuthority)
+		{
+			_spikeSyncTimer -= (float)delta;
+			if (_spikeSyncTimer <= 0.0f)
+			{
+				_spikeSyncTimer = 2.0f;
+				Rpc(nameof(RpcSyncSpikesTimer), _spikesTimer);
+			}
+		}
 		double cycleTime = _spikesTimer % 6.0; // 6.0 seconds total cycle
 
 		SpikePhase newPhase;
@@ -1847,10 +1920,25 @@ public partial class Level : Node2D
 				}
 			}
 		}
+	}
 
-		if (IsCoopSession && IsServerAuthority)
+	private void ResetSpikesForNewFloor()
+	{
+		_spikesTimer = 0.0;
+		_spikeSyncTimer = 2.0f;
+		_currentSpikePhase = SpikePhase.Retracted;
+		_playerSpikeCooldowns.Clear();
+		_enemySpikeCooldowns.Clear();
+		UpdateSpikeTiles();
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
+	private void RpcSyncSpikesTimer(double spikesTimer)
+	{
+		if (!IsCoopSession || IsServerAuthority || Multiplayer.GetRemoteSenderId() != 1) return;
+		if (Math.Abs(_spikesTimer - spikesTimer) > 0.12)
 		{
-			SyncEnemiesBatchOnServer((float)delta);
+			_spikesTimer = spikesTimer;
 		}
 	}
 
@@ -1890,7 +1978,10 @@ public partial class Level : Node2D
 	private void RpcSyncEnemiesBatch(int[] netIds, Vector2[] positions, float[] hps, string[] anims, int[] flags)
 	{
 		if (!IsCoopSession || IsServerAuthority || Multiplayer.GetRemoteSenderId() != 1) return;
-		int count = netIds.Length;
+		int count = Math.Min(netIds?.Length ?? 0,
+			Math.Min(positions?.Length ?? 0,
+			Math.Min(hps?.Length ?? 0,
+			Math.Min(anims?.Length ?? 0, flags?.Length ?? 0))));
 		for (int i = 0; i < count; i++)
 		{
 			var enemy = GetNodeOrNull<Enemy>($"Enemy_{netIds[i]}");
@@ -1985,42 +2076,6 @@ public partial class Level : Node2D
 		}
 	}
 
-	public void SpawnShopItems()
-	{
-		var door = GetNodeOrNull<Door>("Map/Door");
-		if (door == null) return;
-
-		var pickupPrefab = GD.Load<PackedScene>("res://scene/weapons/weapon_pickup.tscn");
-		if (pickupPrefab == null) return;
-
-		string[] weaponPaths = new string[] {
-			"res://data/waepons/axe.tres",
-			"res://data/waepons/dagger.tres",
-			"res://data/waepons/revolver.tres",
-			"res://data/waepons/shotgun.tres"
-		};
-
-		Vector2[] offsets = new Vector2[] {
-			new Vector2(-24, -48),
-			new Vector2(0, -48),
-			new Vector2(24, -48)
-		};
-
-		var random = new Random();
-		for (int i = 0; i < offsets.Length; i++)
-		{
-			var pickup = pickupPrefab.Instantiate() as WeaponPickup;
-			if (pickup != null)
-			{
-				string path = weaponPaths[random.Next(weaponPaths.Length)];
-				var weaponData = GameDataRegistry.LoadFreshWeapon(path) ?? GD.Load<WeaponData>(path);
-				pickup.WeaponToGive = weaponData;
-				pickup.GlobalPosition = door.GlobalPosition + offsets[i];
-				AddChild(pickup);
-			}
-		}
-	}
-
 	public void ServerSpawnPickupDrop(Vector2 pos, bool isMana)
 	{
 		if (!IsServerAuthority) return;
@@ -2043,6 +2098,7 @@ public partial class Level : Node2D
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (IsCoopSession && sender != 0 && sender != 1) return;
+		if (IsQueuedForDeletion()) return;
 
 		string path = isMana ? "res://scene/objects/mana_crystal.tscn" : "res://scene/objects/coin.tscn";
 		var prefab = GD.Load<PackedScene>(path);
@@ -2055,52 +2111,73 @@ public partial class Level : Node2D
 			drop.Name = $"Pickup_{netId}";
 		}
 		drop.GlobalPosition = pos;
-		CallDeferred(MethodName.AddChild, drop);
+		AddChild(drop);
 	}
 
-	public void SpawnWeaponPickupAt(Vector2 pos, string weaponPath)
+	public void SpawnWeaponPickupAt(Vector2 pos, string weaponPath, string[] appliedUpgrades = null)
 	{
 		if (IsCoopSession && !IsServerAuthority) return;
+		if (string.IsNullOrEmpty(weaponPath)) return;
 		Vector2 freePos = FindNearestFreeSpot(pos);
+		string[] safeUpgrades = appliedUpgrades ?? Array.Empty<string>();
 		if (IsCoopSession && NetworkManager.Instance != null)
 		{
 			int netId = NetworkManager.Instance.AllocateEntityNetId();
-			Rpc(nameof(RpcSpawnWeaponPickup), netId, freePos, weaponPath);
+			Rpc(nameof(RpcSpawnWeaponPickup), netId, freePos, weaponPath, safeUpgrades);
 		}
 		else
 		{
-			SpawnWeaponPickupLocal(0, freePos, weaponPath);
+			SpawnWeaponPickupLocal(0, freePos, weaponPath, safeUpgrades);
 		}
 	}
 
-	public void RequestSpawnWeaponPickup(Vector2 pos, string weaponPath)
+	public void RequestSpawnWeaponPickup(Vector2 pos, string weaponPath, string[] appliedUpgrades = null)
 	{
 		if (string.IsNullOrEmpty(weaponPath)) return;
+		string[] safeUpgrades = appliedUpgrades ?? Array.Empty<string>();
 		if (IsCoopSession && !IsServerAuthority)
 		{
-			RpcId(1, nameof(RpcRequestSpawnWeaponPickup), pos, weaponPath);
+			RpcId(1, nameof(RpcRequestSpawnWeaponPickup), pos, weaponPath, safeUpgrades);
 			return;
 		}
-		SpawnWeaponPickupAt(pos, weaponPath);
+		SpawnWeaponPickupAt(pos, weaponPath, safeUpgrades);
+	}
+
+	private static bool IsValidPlayerWeaponPath(string weaponPath)
+	{
+		return !string.IsNullOrEmpty(weaponPath) &&
+			   weaponPath.StartsWith("res://data/waepons/", StringComparison.OrdinalIgnoreCase) &&
+			   !weaponPath.Contains("/enemies/", StringComparison.OrdinalIgnoreCase) &&
+			   !weaponPath.Contains("..", StringComparison.Ordinal) &&
+			   weaponPath.EndsWith(".tres", StringComparison.OrdinalIgnoreCase) &&
+			   ResourceLoader.Exists(weaponPath);
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RpcRequestSpawnWeaponPickup(Vector2 pos, string weaponPath)
+	private void RpcRequestSpawnWeaponPickup(Vector2 pos, string weaponPath, string[] appliedUpgrades)
 	{
-		if (!IsServerAuthority || string.IsNullOrEmpty(weaponPath)) return;
-		SpawnWeaponPickupAt(pos, weaponPath);
+		if (!IsServerAuthority || !IsValidPlayerWeaponPath(weaponPath)) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		Player sender = NetworkManager.GetPlayerByPeerId(GetTree(), senderId);
+		if (sender == null || !GodotObject.IsInstanceValid(sender) || sender.IsDead) return;
+		bool nearSender = sender.GlobalPosition.DistanceTo(pos) <= 120.0f;
+		bool nearAltar = GodotObject.IsInstanceValid(_supplyAltar) && _supplyAltar.GlobalPosition.DistanceTo(pos) <= 96.0f;
+		if (!nearSender && !nearAltar) return;
+		string[] safeUpgrades = (appliedUpgrades != null && appliedUpgrades.Length <= 40) ? appliedUpgrades : Array.Empty<string>();
+		SpawnWeaponPickupAt(pos, weaponPath, safeUpgrades);
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RpcSpawnWeaponPickup(int netId, Vector2 pos, string weaponPath)
+	private void RpcSpawnWeaponPickup(int netId, Vector2 pos, string weaponPath, string[] appliedUpgrades)
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (IsCoopSession && sender != 0 && sender != 1) return;
-		SpawnWeaponPickupLocal(netId, pos, weaponPath);
+		SpawnWeaponPickupLocal(netId, pos, weaponPath, appliedUpgrades);
 	}
 
-	private void SpawnWeaponPickupLocal(int netId, Vector2 pos, string weaponPath)
+	private void SpawnWeaponPickupLocal(int netId, Vector2 pos, string weaponPath, string[] appliedUpgrades)
 	{
+		if (IsQueuedForDeletion()) return;
 		var pickupPrefab = GD.Load<PackedScene>("res://scene/weapons/weapon_pickup.tscn");
 		if (pickupPrefab == null) return;
 
@@ -2111,22 +2188,31 @@ public partial class Level : Node2D
 			{
 				pickup.Name = $"WeaponDrop_{netId}";
 			}
-			var weaponData = GameDataRegistry.LoadFreshWeapon(weaponPath) ?? GD.Load<WeaponData>(weaponPath);
+			var baseWeapon = GameDataRegistry.LoadFreshWeapon(weaponPath) ?? GD.Load<WeaponData>(weaponPath);
+			WeaponData weaponData = baseWeapon;
+			if (baseWeapon != null && appliedUpgrades != null && appliedUpgrades.Length > 0)
+			{
+				weaponData = baseWeapon.CreateUniqueCopy();
+				for (int i = 0; i < appliedUpgrades.Length; i++)
+				{
+					SaveManager.ApplyUpgradeToWeaponData(weaponData, appliedUpgrades[i], out _);
+				}
+			}
 			pickup.WeaponToGive = weaponData;
 			pickup.GlobalPosition = pos;
-			CallDeferred(MethodName.AddChild, pickup);
+			CallDeferred(Node.MethodName.AddChild, pickup);
 		}
 	}
 
 	// Сдвигает позицию, если она оказалась внутри стены/колонны (враг мог умереть, отброшенный в препятствие)
-	private Vector2 FindNearestFreeSpot(Vector2 pos)
+	public Vector2 FindNearestFreeSpot(Vector2 pos)
 	{
 		if (_floorLayer == null) return pos;
 
 		Vector2I cell = _floorLayer.LocalToMap(_floorLayer.ToLocal(pos));
 		if (IsCellFree(cell)) return pos;
 
-		for (int radius = 1; radius <= 4; radius++)
+		for (int radius = 1; radius <= 6; radius++)
 		{
 			for (int dx = -radius; dx <= radius; dx++)
 			{
@@ -2141,12 +2227,28 @@ public partial class Level : Node2D
 				}
 			}
 		}
-		return pos;
+
+		// Ultimate fallback: closest free floor tile anywhere on the map
+		var usedCells = _floorLayer.GetUsedCells();
+		float bestDistSq = float.MaxValue;
+		Vector2 bestWorld = pos;
+		foreach (var candidate in usedCells)
+		{
+			if (!IsCellFree(candidate)) continue;
+			Vector2 world = _floorLayer.ToGlobal(_floorLayer.MapToLocal(candidate));
+			float dSq = world.DistanceSquaredTo(pos);
+			if (dSq < bestDistSq)
+			{
+				bestDistSq = dSq;
+				bestWorld = world;
+			}
+		}
+		return bestWorld;
 	}
 
 	private bool IsCellFree(Vector2I cell)
 	{
-		if (_floorLayer.GetCellSourceId(cell) == -1) return false;
+		if (_floorLayer == null || _floorLayer.GetCellSourceId(cell) == -1) return false;
 		if (_wallsVerticalLayer != null && _wallsVerticalLayer.GetCellSourceId(cell) != -1) return false;
 		if (_wallsHorizontalLayer != null && _wallsHorizontalLayer.GetCellSourceId(cell) != -1) return false;
 		if (_columnsLayer != null && _columnsLayer.GetCellSourceId(cell) != -1) return false;
@@ -2157,12 +2259,14 @@ public partial class Level : Node2D
 	{
 		if (@event.IsActionPressed("ui_cancel"))
 		{
+			if (Player.IsAnyModalUiOpen(GetTree())) return;
+
 			if (IsCoopSession)
 			{
-				if (GetTree().Root.GetNodeOrNull("CoopPauseMenu") == null)
+				if (GetNodeOrNull("CoopPauseMenu") == null)
 				{
 					var pauseMenu = new PauseMenu { Name = "CoopPauseMenu" };
-					GetTree().Root.AddChild(pauseMenu);
+					AddChild(pauseMenu);
 					GetViewport().SetInputAsHandled();
 				}
 				return;
@@ -2171,8 +2275,8 @@ public partial class Level : Node2D
 			if (!GetTree().Paused)
 			{
 				GetTree().Paused = true;
-				var pauseMenu = new PauseMenu();
-				GetTree().Root.AddChild(pauseMenu);
+				var pauseMenu = new PauseMenu { Name = "CoopPauseMenu" };
+				AddChild(pauseMenu);
 				GetViewport().SetInputAsHandled();
 			}
 		}
@@ -2190,7 +2294,10 @@ public partial class Level : Node2D
 	{
 		if (!IsCoopSession || !IsServerAuthority) return;
 
-		Rpc(nameof(RpcApplyCoopFloor), floorIndex, floorSeed);
+		_currentLevelIndex = floorIndex;
+		int expectedMonsters = GetExpectedMonsterCount();
+		_lastCoopExpectedMonsters = expectedMonsters;
+		Rpc(nameof(RpcApplyCoopFloor), floorIndex, floorSeed, expectedMonsters);
 
 		if (!_coopPlayersSpawned)
 		{
@@ -2246,9 +2353,38 @@ public partial class Level : Node2D
 		Rpc(nameof(RpcStartFloorCountdown), floorIndex, 5.0f, BuildWaveAnnouncementMessage(floorIndex));
 	}
 
-	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RpcApplyCoopFloor(int floorIndex, ulong floorSeed)
+	/// <summary>
+	/// Catches up a slow-loading co-op client whose scene finished loading after the initial floor dispatch.
+	/// </summary>
+	public void ServerSendLateFloorSyncToPeer(long peerId)
 	{
+		if (!IsCoopSession || !IsServerAuthority || peerId <= 1) return;
+		ulong seed = NetworkManager.Instance?.CurrentFloorSeed ?? _rng.Seed;
+		RpcId(peerId, nameof(RpcApplyCoopFloor), _currentLevelIndex, seed, _lastCoopExpectedMonsters);
+
+		var players = NetworkManager.GetAllPlayers(GetTree());
+		int count = players.Count;
+		long[] peerIds = new long[count];
+		string[] names = new string[count];
+		string[] chars = new string[count];
+		Vector2[] positions = new Vector2[count];
+		for (int i = 0; i < count; i++)
+		{
+			peerIds[i] = players[i].PeerId;
+			names[i] = players[i].PlayerDisplayName;
+			chars[i] = players[i].Config?.CharacterName ?? "Knight";
+			positions[i] = players[i].GlobalPosition;
+		}
+		RpcId(peerId, nameof(RpcSpawnCoopPlayers), peerIds, names, chars, positions);
+		RpcId(peerId, nameof(RpcSyncSpikesTimer), _spikesTimer);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcApplyCoopFloor(int floorIndex, ulong floorSeed, int expectedMonsters)
+	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
+
 		ClearArenaProps();
 		if (GodotObject.IsInstanceValid(_exitLadder))
 		{
@@ -2268,6 +2404,7 @@ public partial class Level : Node2D
 		}
 
 		_currentLevelIndex = floorIndex;
+		FloorGenerationId++;
 		if (NetworkManager.Instance != null)
 		{
 			NetworkManager.Instance.CurrentRunFloorIndex = floorIndex;
@@ -2275,18 +2412,27 @@ public partial class Level : Node2D
 		}
 
 		_rng.Seed = floorSeed;
-		_spikesTimer = 0.0;
-		_currentSpikePhase = SpikePhase.Retracted;
+		ResetSpikesForNewFloor();
 		RollFloorEventOnly();
 
 		if (floorIndex == 1)
 		{
+			foreach (var child in GetChildren())
+			{
+				if (child is DungeonTorch)
+				{
+					RemoveChild(child);
+					child.QueueFree();
+				}
+			}
 			InitializeSpawnPositions();
 			GenerateSpikes();
+			SpawnDungeonTorches();
+			MinimapLayoutVersion++;
 		}
 		else
 		{
-			GenerateRandomLevel();
+			GenerateRandomLevel(expectedMonsters);
 		}
 
 		ApplyFloorEventVisuals();
@@ -2296,9 +2442,14 @@ public partial class Level : Node2D
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcSpawnCoopPlayers(long[] peerIds, string[] names, string[] chars, Vector2[] spawnPositions)
 	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
+
 		_coopPlayersSpawned = true;
 		var playerPrefab = GD.Load<PackedScene>("res://scene/actors/player.tscn");
-		int count = peerIds?.Length ?? 0;
+		int count = Math.Min(peerIds?.Length ?? 0,
+			Math.Min(names?.Length ?? 0,
+			Math.Min(chars?.Length ?? 0, spawnPositions?.Length ?? 0)));
 
 		for (int i = 0; i < count; i++)
 		{
@@ -2336,7 +2487,13 @@ public partial class Level : Node2D
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcPlaceAndReviveCoopPlayers(long[] peerIds, Vector2[] spawnPositions, float[] nextHps, float[] nextMps, int[] revivedFlags)
 	{
-		int count = peerIds?.Length ?? 0;
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
+
+		int count = Math.Min(peerIds?.Length ?? 0,
+			Math.Min(spawnPositions?.Length ?? 0,
+			Math.Min(nextHps?.Length ?? 0,
+			Math.Min(nextMps?.Length ?? 0, revivedFlags?.Length ?? 0))));
 		for (int i = 0; i < count; i++)
 		{
 			Player p = NetworkManager.GetPlayerByPeerId(GetTree(), peerIds[i]);
@@ -2387,5 +2544,74 @@ public partial class Level : Node2D
 		{
 			GetNodeOrNull<ExitLadder>("ExitLadder")?.RefreshReadyCheckOnServer();
 		}
+	}
+
+	public Vector2I WorldToMapCell(Vector2 worldPos)
+	{
+		if (_floorLayer == null || !GodotObject.IsInstanceValid(_floorLayer)) return Vector2I.Zero;
+		return _floorLayer.LocalToMap(_floorLayer.ToLocal(worldPos));
+	}
+
+	public Vector2 WorldToMapCellFloat(Vector2 worldPos)
+	{
+		if (_floorLayer == null || !GodotObject.IsInstanceValid(_floorLayer)) return Vector2.Zero;
+		Vector2 local = _floorLayer.ToLocal(worldPos);
+		Vector2I tileSize = _floorLayer.TileSet?.TileSize ?? new Vector2I(16, 16);
+		float tw = tileSize.X > 0 ? tileSize.X : 16.0f;
+		float th = tileSize.Y > 0 ? tileSize.Y : 16.0f;
+		return new Vector2(local.X / tw, local.Y / th);
+	}
+
+	public MinimapLayoutData BuildMinimapLayout()
+	{
+		var layers = new[] { _floorLayer, _wallsVerticalLayer, _wallsHorizontalLayer, _columnsLayer };
+		bool hasBounds = false;
+		int minX = int.MaxValue;
+		int minY = int.MaxValue;
+		int maxX = int.MinValue;
+		int maxY = int.MinValue;
+
+		foreach (var layer in layers)
+		{
+			if (layer == null || !GodotObject.IsInstanceValid(layer)) continue;
+			Rect2I rect = layer.GetUsedRect();
+			if (rect.Size.X <= 0 || rect.Size.Y <= 0) continue;
+			hasBounds = true;
+			if (rect.Position.X < minX) minX = rect.Position.X;
+			if (rect.Position.Y < minY) minY = rect.Position.Y;
+			if (rect.End.X > maxX) maxX = rect.End.X;
+			if (rect.End.Y > maxY) maxY = rect.End.Y;
+		}
+
+		if (!hasBounds) return null;
+
+		int width = maxX - minX;
+		int height = maxY - minY;
+		if (width <= 0 || height <= 0) return null;
+
+		var bounds = new Rect2I(minX, minY, width, height);
+		var tiles = new MinimapTileKind[width * height];
+
+		void StampLayer(TileMapLayer layer, MinimapTileKind kind)
+		{
+			if (layer == null || !GodotObject.IsInstanceValid(layer)) return;
+			foreach (Vector2I cell in layer.GetUsedCells())
+			{
+				int lx = cell.X - minX;
+				int ly = cell.Y - minY;
+				if (lx >= 0 && lx < width && ly >= 0 && ly < height)
+				{
+					tiles[ly * width + lx] = kind;
+				}
+			}
+		}
+
+		// Priority: Column > Wall > Floor
+		StampLayer(_floorLayer, MinimapTileKind.Floor);
+		StampLayer(_wallsVerticalLayer, MinimapTileKind.Wall);
+		StampLayer(_wallsHorizontalLayer, MinimapTileKind.Wall);
+		StampLayer(_columnsLayer, MinimapTileKind.Column);
+
+		return new MinimapLayoutData(FloorGenerationId, MinimapLayoutVersion, bounds, tiles);
 	}
 }

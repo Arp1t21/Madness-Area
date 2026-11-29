@@ -97,51 +97,55 @@ public abstract class CharacterAbilitySet
 
 		if (Player.IsCoopSession)
 		{
-			Player.BroadcastActivateShieldPulse(dashDir, shieldDuration, pulseDamage, effectiveRadius, hasFrostAegis);
+			Player.BroadcastActivateShieldPulse(Player.GlobalPosition, dashDir, shieldDuration, pulseDamage, effectiveRadius, hasFrostAegis);
 		}
 		else
 		{
-			ExecuteShieldPulseVisualAndHit(dashDir, shieldDuration, pulseDamage, effectiveRadius, hasFrostAegis);
+			ExecuteShieldPulseVisualAndHit(Player.GlobalPosition, dashDir, shieldDuration, pulseDamage, effectiveRadius, hasFrostAegis);
 		}
 	}
 
-	public void ExecuteShieldPulseVisualAndHit(Vector2 dashDir, float shieldDuration, float pulseDamage, float effectiveRadius, bool hasFrostAegis)
+	public void ExecuteShieldPulseVisualAndHit(Vector2 castPos, Vector2 dashDir, float shieldDuration, float pulseDamage, float effectiveRadius, bool hasFrostAegis)
 	{
 		Player.ActivateShieldEffect(shieldDuration);
 		Player.PlayDashVisuals(dashDir);
 
 		bool isServerAuthority = NetworkManager.Instance == null || NetworkManager.Instance.IsServerAuthority;
-		foreach (Node node in Player.GetTree().GetNodesInGroup("Enemies"))
+		var tree = Player.GetTree();
+		if (tree != null)
 		{
-			if (node is Enemy enemy && GodotObject.IsInstanceValid(enemy) && enemy.CurrentHealth > 0)
+			foreach (Node node in tree.GetNodesInGroup("Enemies"))
 			{
-				if (Player.GlobalPosition.DistanceTo(enemy.GlobalPosition) <= effectiveRadius)
+				if (node is Enemy enemy && GodotObject.IsInstanceValid(enemy) && enemy.CurrentHealth > 0)
 				{
-					if (isServerAuthority)
+					if (castPos.DistanceTo(enemy.GlobalPosition) <= effectiveRadius)
 					{
-						enemy.TakeDamage(pulseDamage, Player.GlobalPosition, 16.0f, false, false, Player);
-						if (hasFrostAegis)
+						if (isServerAuthority)
 						{
-							enemy.ApplyStatusEffect(StatusEffectType.Stun, 0.9f, 1.0f);
-							enemy.ApplyStatusEffect(StatusEffectType.Slow, 3.0f, 0.40f);
+							enemy.TakeDamage(pulseDamage, castPos, 16.0f, false, false, Player);
+							if (hasFrostAegis)
+							{
+								enemy.ApplyStatusEffect(StatusEffectType.Stun, 0.9f, 1.0f);
+								enemy.ApplyStatusEffect(StatusEffectType.Slow, 3.0f, 0.40f);
+							}
 						}
+						DungeonVisuals.SpawnImpactSparks(
+							Player.GetParent(),
+							enemy.GlobalPosition + new Vector2(0, -6),
+							enemy.GlobalPosition - castPos,
+							hasFrostAegis ? new Color(0.65f, 0.96f, 1.0f) : new Color(0.45f, 0.92f, 1.0f),
+							hasFrostAegis ? 12 : 8,
+							50.0f,
+							75.0f,
+							hasFrostAegis ? 1.15f : 0.9f);
 					}
-					DungeonVisuals.SpawnImpactSparks(
-						Player.GetParent(),
-						enemy.GlobalPosition + new Vector2(0, -6),
-						enemy.GlobalPosition - Player.GlobalPosition,
-						hasFrostAegis ? new Color(0.65f, 0.96f, 1.0f) : new Color(0.45f, 0.92f, 1.0f),
-						hasFrostAegis ? 12 : 8,
-						50.0f,
-						75.0f,
-						hasFrostAegis ? 1.15f : 0.9f);
 				}
 			}
 		}
 
 		if (BuffSound != null)
 		{
-			GameResourceCache.PlayPooledSound(Player.GetTree(), BuffSound, "SFX");
+			GameResourceCache.PlayPooledSound(tree, BuffSound, "SFX");
 		}
 
 		Player.QueueRedraw();

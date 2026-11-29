@@ -14,6 +14,7 @@ public partial class SettingsMenu : CanvasLayer
 	private Label _brightnessValueLabel;
 	private OptionButton _fpsOption;
 	private CheckBox _vsyncCheck;
+	private CheckBox _fullscreenCheck;
 
 	// Immersion settings UI
 	private HSlider _screenshakeSlider;
@@ -36,8 +37,11 @@ public partial class SettingsMenu : CanvasLayer
 
 	public override void _Ready()
 	{
+		Name = "SettingsMenu";
+		AddToGroup("ModalUI");
 		ProcessMode = ProcessModeEnum.Always;
 		Layer = 25;
+		SettingsManager.EnsureLoaded();
 		SettingsManager.ApplyFontQualityFixes();
 		_pendingKeyBinds = new Dictionary<string, Key>(SettingsManager.KeyBinds);
 		var titleFont = GameResourceCache.GetSilverFont();
@@ -202,6 +206,12 @@ public partial class SettingsMenu : CanvasLayer
 
 	private void SelectTab(int index)
 	{
+		if (_isListeningForBind)
+		{
+			_isListeningForBind = false;
+			_actionToBind = null;
+			UpdateBindButtonLabels();
+		}
 		_tabContainer.CurrentTab = index;
 		var titleFont = GameResourceCache.GetSilverFont();
 
@@ -346,6 +356,12 @@ public partial class SettingsMenu : CanvasLayer
 		_vsyncCheck.CustomMinimumSize = new Vector2(104, 24);
 		DungeonVisuals.StyleButton(_vsyncCheck, DungeonVisuals.ArcaneCyan, font, 16, 3, DungeonVisuals.ObsidianDeep, 10, 2);
 		vbox.AddChild(CreateOptionRow("V-Sync", _vsyncCheck, font));
+
+		_fullscreenCheck = new CheckBox();
+		_fullscreenCheck.Text = "Enabled";
+		_fullscreenCheck.CustomMinimumSize = new Vector2(104, 24);
+		DungeonVisuals.StyleButton(_fullscreenCheck, DungeonVisuals.BrassGold, font, 16, 3, DungeonVisuals.ObsidianDeep, 10, 2);
+		vbox.AddChild(CreateOptionRow("Fullscreen", _fullscreenCheck, font));
 	}
 
 	private void CreateImmersionTab(Font font)
@@ -519,9 +535,8 @@ public partial class SettingsMenu : CanvasLayer
 		var label = new Label();
 		label.Text = text;
 		label.VerticalAlignment = VerticalAlignment.Center;
-		label.AddThemeFontOverride("font", font);
+		if (font != null) label.AddThemeFontOverride("font", font);
 		label.AddThemeFontSizeOverride("font_size", fontSize + 4);
-		label.AddThemeConstantOverride("letter_spacing", 1);
 		return label;
 	}
 
@@ -530,16 +545,24 @@ public partial class SettingsMenu : CanvasLayer
 		_brightnessSlider.Value = Mathf.Clamp(SettingsManager.Brightness, 1.0f, 2.0f);
 		_brightnessValueLabel.Text = string.Format("{0:0.00}", _brightnessSlider.Value);
 
+		bool fpsMatched = false;
 		for (int i = 0; i < _fpsOption.ItemCount; i++)
 		{
 			if (_fpsOption.GetItemId(i) == SettingsManager.MaxFps)
 			{
 				_fpsOption.Select(i);
+				fpsMatched = true;
 				break;
 			}
 		}
+		if (!fpsMatched && SettingsManager.MaxFps > 0)
+		{
+			_fpsOption.AddItem($"{SettingsManager.MaxFps} FPS", SettingsManager.MaxFps);
+			_fpsOption.Select(_fpsOption.ItemCount - 1);
+		}
 
 		_vsyncCheck.ButtonPressed = SettingsManager.VSync;
+		if (_fullscreenCheck != null) _fullscreenCheck.ButtonPressed = SettingsManager.Fullscreen;
 
 		_screenshakeSlider.Value = SettingsManager.ScreenShake;
 		_screenshakeValueLabel.Text = string.Format("{0:0.0}", SettingsManager.ScreenShake);
@@ -606,20 +629,33 @@ public partial class SettingsMenu : CanvasLayer
 
 			if (capturedKey != Key.None)
 			{
+				if (SettingsManager.ReservedStaticKeys.Contains(capturedKey))
+				{
+					if (_descriptionText != null)
+					{
+						_descriptionText.Text = $"'{SettingsManager.FormatKeyShort(capturedKey)}' is reserved for fixed game controls (1-3, Tab, Esc).\n\nPress another key or ESC to cancel.";
+					}
+					GetViewport().SetInputAsHandled();
+					return;
+				}
 				GameLogic.AssignKeyBind(_pendingKeyBinds, _actionToBind, capturedKey, Key.None);
 			}
 			_isListeningForBind = false;
 			_actionToBind = null;
 			UpdateBindButtonLabels();
+			UpdateDescription(_tabContainer.CurrentTab);
 			GetViewport().SetInputAsHandled();
 		}
 	}
 
 	private void OnResetSettingsPressed()
 	{
+		_isListeningForBind = false;
+		_actionToBind = null;
 		_brightnessSlider.Value = 1.0f;
 		_fpsOption.Select(2); // 60 FPS
 		_vsyncCheck.ButtonPressed = true;
+		if (_fullscreenCheck != null) _fullscreenCheck.ButtonPressed = false;
 		_screenshakeSlider.Value = 1.0f;
 		_masterSlider.Value = 80.0f;
 		_musicSlider.Value = 70.0f;
@@ -641,6 +677,7 @@ public partial class SettingsMenu : CanvasLayer
 		int selectedIdx = _fpsOption.Selected;
 		SettingsManager.MaxFps = _fpsOption.GetItemId(selectedIdx);
 		SettingsManager.VSync = _vsyncCheck.ButtonPressed;
+		if (_fullscreenCheck != null) SettingsManager.Fullscreen = _fullscreenCheck.ButtonPressed;
 
 		SettingsManager.ScreenShake = (float)_screenshakeSlider.Value;
 
@@ -654,15 +691,7 @@ public partial class SettingsMenu : CanvasLayer
 		SettingsManager.ApplySettings();
 
 		var level = GetTree().GetFirstNodeInGroup("Level") as Level;
-		if (level != null)
-		{
-			var modulate = level.GetNodeOrNull<CanvasModulate>("CanvasModulate");
-			if (modulate != null)
-			{
-				float ambient = GameLogic.CalculateAmbientLight(SettingsManager.Brightness);
-				modulate.Color = new Color(ambient, ambient, ambient, 1.0f);
-			}
-		}
+		level?.RefreshAmbientLighting();
 
 		QueueFree();
 	}

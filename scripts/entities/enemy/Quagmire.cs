@@ -34,6 +34,7 @@ public partial class Quagmire : Enemy
 
 	protected override void UpdateEnemyClientVisualTick(double delta)
 	{
+		if (_hasDied || CurrentHealth <= 0 || !IsVisibleInTree()) return;
 		AuraTime += delta;
 		_auraVisual?.QueueRedraw();
 	}
@@ -45,8 +46,19 @@ public partial class Quagmire : Enemy
 
 		if (IsBoss && _inSlamTelegraph)
 		{
+			ProcessStatusDotsAndAuras(dt);
+			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root));
+			if (CurrentHealth <= 0 || _hasDied || Config == null || stunnedOrRooted)
+			{
+				_inSlamTelegraph = false;
+				BroadcastCancelActiveTelegraph();
+				Velocity = Velocity.Lerp(Vector2.Zero, 0.25f);
+				MoveAndSlide();
+				return;
+			}
 			Velocity = Velocity.Lerp(Vector2.Zero, 0.25f);
 			MoveAndSlide();
+			UpdateSlowAura(dt);
 			_slamTelegraphTimer -= dt;
 			if (_slamTelegraphTimer <= 0.0f)
 			{
@@ -149,9 +161,14 @@ public partial class Quagmire : Enemy
 
 		if (Config != null)
 		{
+			float hitRadius = Config.AttackRange + 10.0f;
+			BroadcastBossSlamVfx(GlobalPosition, hitRadius, new Color(0.55f, 0.85f, 0.22f, 0.75f), 0.18f);
+			var sfx = GD.Load<AudioStream>("res://assets/sounds/shotgun_shot.wav");
+			if (sfx != null) GameResourceCache.PlayPooledSound(GetTree(), sfx, "SFX", 14, 0.65f);
+
 			foreach (Player target in NetworkManager.GetAlivePlayers(GetTree()))
 			{
-				if (GlobalPosition.DistanceTo(target.GlobalPosition) <= Config.AttackRange + 10.0f)
+				if (GlobalPosition.DistanceTo(target.GlobalPosition) <= hitRadius)
 				{
 					// Knockback снижен с 5.0f до 2.5f (в диапазоне 0-4 для всех врагов кроме призрака)
 					target.TakeDamage(Config.Damage * DamageMultiplier, GlobalPosition, 2.5f, true);
@@ -171,6 +188,8 @@ public partial class Quagmire : Enemy
 	private partial class QuagmireAuraVisual : Node2D
 	{
 		private readonly Quagmire _owner;
+
+		public QuagmireAuraVisual() { }
 
 		public QuagmireAuraVisual(Quagmire owner)
 		{

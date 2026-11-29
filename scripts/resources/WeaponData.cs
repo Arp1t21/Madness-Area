@@ -50,6 +50,8 @@ public partial class WeaponData : Resource
 		return !string.IsNullOrEmpty(ResourcePath) ? ResourcePath : OriginalResourcePath;
 	}
 
+	public bool UsesAmmo => IsRanged && !IsContinuousLaser && MaxAmmo > 0 && MaxAmmo < 500;
+
 	/// <summary>
 	/// Creates a standalone WeaponData clone in managed C# without invoking C++ Resource.Duplicate()
 	/// across the C++/Mono script boundary.

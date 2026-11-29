@@ -123,44 +123,53 @@ public static class DungeonVisuals
 		btn.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
 
 		const string HoverAnimMeta = "_dv_hover_anim";
+		const string ScaleTweenMeta = "_dv_scale_tween";
 		if (!btn.HasMeta(HoverAnimMeta))
 		{
 			btn.SetMeta(HoverAnimMeta, true);
-			btn.MouseEntered += () =>
+
+			void AnimateScale(Vector2 target, float duration, Tween.TransitionType trans)
 			{
-				if (!GodotObject.IsInstanceValid(btn) || btn.Disabled) return;
+				if (!GodotObject.IsInstanceValid(btn)) return;
+				if (btn.HasMeta(ScaleTweenMeta))
+				{
+					var oldObj = btn.GetMeta(ScaleTweenMeta).AsGodotObject();
+					if (oldObj is Tween oldTw && GodotObject.IsInstanceValid(oldTw))
+					{
+						oldTw.Kill();
+					}
+				}
 				btn.PivotOffset = btn.Size * 0.5f;
 				var tw = btn.CreateTween();
 				tw.SetPauseMode(Tween.TweenPauseMode.Process);
-				tw.TweenProperty(btn, "scale", new Vector2(1.025f, 1.025f), 0.09f)
-					.SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
+				tw.TweenProperty(btn, "scale", target, duration)
+					.SetTrans(trans).SetEase(Tween.EaseType.Out);
+				btn.SetMeta(ScaleTweenMeta, tw);
+			}
+
+			btn.MouseEntered += () =>
+			{
+				if (!GodotObject.IsInstanceValid(btn) || btn.Disabled) return;
+				AnimateScale(new Vector2(1.025f, 1.025f), 0.09f, Tween.TransitionType.Quad);
 			};
 			btn.MouseExited += () =>
 			{
 				if (!GodotObject.IsInstanceValid(btn)) return;
-				btn.PivotOffset = btn.Size * 0.5f;
-				var tw = btn.CreateTween();
-				tw.SetPauseMode(Tween.TweenPauseMode.Process);
-				tw.TweenProperty(btn, "scale", Vector2.One, 0.11f)
-					.SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
+				AnimateScale(Vector2.One, 0.11f, Tween.TransitionType.Quad);
 			};
 			btn.ButtonDown += () =>
 			{
 				if (!GodotObject.IsInstanceValid(btn) || btn.Disabled) return;
-				btn.PivotOffset = btn.Size * 0.5f;
-				var tw = btn.CreateTween();
-				tw.SetPauseMode(Tween.TweenPauseMode.Process);
-				tw.TweenProperty(btn, "scale", new Vector2(0.975f, 0.975f), 0.05f)
-					.SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
+				AnimateScale(new Vector2(0.975f, 0.975f), 0.05f, Tween.TransitionType.Quad);
 			};
 			btn.ButtonUp += () =>
 			{
-				if (!GodotObject.IsInstanceValid(btn) || btn.Disabled) return;
-				btn.PivotOffset = btn.Size * 0.5f;
-				var tw = btn.CreateTween();
-				tw.SetPauseMode(Tween.TweenPauseMode.Process);
-				tw.TweenProperty(btn, "scale", new Vector2(1.02f, 1.02f), 0.08f)
-					.SetTrans(Tween.TransitionType.Back).SetEase(Tween.EaseType.Out);
+				if (!GodotObject.IsInstanceValid(btn)) return;
+				bool stillHovered = !btn.Disabled && btn.GetGlobalRect().HasPoint(btn.GetGlobalMousePosition());
+				AnimateScale(
+					stillHovered ? new Vector2(1.02f, 1.02f) : Vector2.One,
+					0.08f,
+					stillHovered ? Tween.TransitionType.Back : Tween.TransitionType.Quad);
 			};
 		}
 	}
@@ -187,7 +196,7 @@ public static class DungeonVisuals
 		}
 		if (s_uiClickStream != null)
 		{
-			GameResourceCache.PlayPooledSound(context.GetTree(), s_uiClickStream, "SFX");
+			GameResourceCache.PlayPooledSound(context.GetTree(), s_uiClickStream, "UI", 14, pitchScale);
 		}
 	}
 
@@ -203,7 +212,6 @@ public static class DungeonVisuals
 			label.AddThemeFontOverride("font", font);
 		}
 		label.AddThemeFontSizeOverride("font_size", 8);
-		label.AddThemeConstantOverride("letter_spacing", 0);
 		label.AddThemeColorOverride("font_color", accent.Lightened(0.25f));
 		ApplyPixelOutline(label, 2, new Color(0.02f, 0.02f, 0.04f, 0.98f), 1, 1);
 
@@ -234,7 +242,15 @@ public static class DungeonVisuals
 
 		if (card != null && GodotObject.IsInstanceValid(card))
 		{
-			card.PivotOffset = card.Size * 0.5f;
+			Vector2 initialSize = card.Size.X > 1.0f && card.Size.Y > 1.0f ? card.Size : card.CustomMinimumSize;
+			card.PivotOffset = initialSize * 0.5f;
+			Callable.From(() =>
+			{
+				if (GodotObject.IsInstanceValid(card) && card.Size.X > 1.0f && card.Size.Y > 1.0f)
+				{
+					card.PivotOffset = card.Size * 0.5f;
+				}
+			}).CallDeferred();
 			card.Scale = new Vector2(0.94f, 0.94f);
 			card.Modulate = new Color(1f, 1f, 1f, 0f);
 			var tw = card.CreateTween();
@@ -595,7 +611,7 @@ void fragment() {
 
 		worldParent.AddChild(particles);
 
-		var timer = worldParent.GetTree().CreateTimer(0.35f);
+		var timer = worldParent.GetTree().CreateTimer(0.35f, processAlways: false);
 		timer.Timeout += () =>
 		{
 			if (GodotObject.IsInstanceValid(particles)) particles.QueueFree();
@@ -629,7 +645,8 @@ void fragment() {
 
 	public static void SpawnDashAfterimage(Node worldParent, AnimatedSprite2D sourceSprite, Color tint, Vector2 worldScale)
 	{
-		if (worldParent == null || sourceSprite == null || sourceSprite.SpriteFrames == null) return;
+		if (worldParent == null || !worldParent.IsInsideTree() || sourceSprite == null || sourceSprite.SpriteFrames == null) return;
+		if (!sourceSprite.SpriteFrames.HasAnimation(sourceSprite.Animation)) return;
 		var tex = sourceSprite.SpriteFrames.GetFrameTexture(sourceSprite.Animation, sourceSprite.Frame);
 		if (tex == null) return;
 
@@ -685,7 +702,7 @@ void fragment() {
 		particles.ColorRamp = grad;
 
 		worldParent.AddChild(particles);
-		var timer = worldParent.GetTree().CreateTimer(0.32f);
+		var timer = worldParent.GetTree().CreateTimer(0.32f, processAlways: false);
 		timer.Timeout += () =>
 		{
 			if (GodotObject.IsInstanceValid(particles)) particles.QueueFree();
@@ -1190,6 +1207,8 @@ public partial class DungeonRuneAura : Node2D
 	public AuraVisualStyle Style { get; set; } = AuraVisualStyle.Sanctuary;
 	public bool IsUnshaded { get; set; } = true;
 	private float _phase = 0.0f;
+	private readonly Vector2[] _diamondPts = new Vector2[4];
+	private readonly Vector2[] _triPts = new Vector2[3];
 
 	public override void _Ready()
 	{
@@ -1207,6 +1226,7 @@ public partial class DungeonRuneAura : Node2D
 
 	public override void _Process(double delta)
 	{
+		if (!IsVisibleInTree()) return;
 		_phase += (float)delta;
 		QueueRedraw();
 	}
@@ -1242,14 +1262,11 @@ public partial class DungeonRuneAura : Node2D
 	private void DrawDiamond(Vector2 center, Vector2 dir, float length, float halfWidth, Color color)
 	{
 		Vector2 tang = new Vector2(-dir.Y, dir.X);
-		Vector2[] pts =
-		{
-			center + dir * length,
-			center + tang * halfWidth,
-			center - dir * (length * 0.55f),
-			center - tang * halfWidth
-		};
-		DrawColoredPolygon(pts, color);
+		_diamondPts[0] = center + dir * length;
+		_diamondPts[1] = center + tang * halfWidth;
+		_diamondPts[2] = center - dir * (length * 0.55f);
+		_diamondPts[3] = center - tang * halfWidth;
+		DrawColoredPolygon(_diamondPts, color);
 	}
 
 	private void DrawRegularPolygonOutline(int sides, float r, float angleOffset, Color color, float width)
@@ -1332,14 +1349,11 @@ public partial class DungeonRuneAura : Node2D
 			Vector2 tipAnchor = Unit(endAng) * (Radius * 0.94f);
 			Vector2 radialOut = Unit(endAng);
 			Vector2 spinFwd = new Vector2(-radialOut.Y, radialOut.X);
-			Vector2[] fang =
-			{
-				tipAnchor + spinFwd * (4.6f * px) + radialOut * (1.8f * px),
-				tipAnchor + radialOut * (2.6f * px) - spinFwd * (0.8f * px),
-				tipAnchor - radialOut * (1.8f * px) - spinFwd * (1.2f * px)
-			};
-			DrawColoredPolygon(fang, scarletEdge);
-			DrawLine(tipAnchor, fang[0], roseHighlight, 0.85f * px);
+			_triPts[0] = tipAnchor + spinFwd * (4.6f * px) + radialOut * (1.8f * px);
+			_triPts[1] = tipAnchor + radialOut * (2.6f * px) - spinFwd * (0.8f * px);
+			_triPts[2] = tipAnchor - radialOut * (1.8f * px) - spinFwd * (1.2f * px);
+			DrawColoredPolygon(_triPts, scarletEdge);
+			DrawLine(tipAnchor, _triPts[0], roseHighlight, 0.85f * px);
 
 			// Rising fury sparks
 			float sparkCycle = (_phase * 1.35f + i * 0.25f) % 1.0f;
@@ -1414,24 +1428,18 @@ public partial class DungeonRuneAura : Node2D
 			// Outer orange-red flame tongue
 			float outerH = 6.4f * px * tongueBeat;
 			float outerHalfW = 1.9f * px;
-			Vector2[] outerFlame =
-			{
-				flameBase - tang * outerHalfW,
-				flameBase + flameAim * outerH,
-				flameBase + tang * outerHalfW
-			};
-			DrawColoredPolygon(outerFlame, new Color(1.0f, 0.34f, 0.06f, 0.86f * flicker));
+			_triPts[0] = flameBase - tang * outerHalfW;
+			_triPts[1] = flameBase + flameAim * outerH;
+			_triPts[2] = flameBase + tang * outerHalfW;
+			DrawColoredPolygon(_triPts, new Color(1.0f, 0.34f, 0.06f, 0.86f * flicker));
 
 			// Inner bright gold core flame
 			float innerH = 3.8f * px * tongueBeat;
 			float innerHalfW = 0.95f * px;
-			Vector2[] innerFlame =
-			{
-				flameBase - tang * innerHalfW,
-				flameBase + flameAim * innerH,
-				flameBase + tang * innerHalfW
-			};
-			DrawColoredPolygon(innerFlame, new Color(1.0f, 0.90f, 0.42f, 0.94f * flicker));
+			_triPts[0] = flameBase - tang * innerHalfW;
+			_triPts[1] = flameBase + flameAim * innerH;
+			_triPts[2] = flameBase + tang * innerHalfW;
+			DrawColoredPolygon(_triPts, new Color(1.0f, 0.90f, 0.42f, 0.94f * flicker));
 
 			// Drifting ember sparks
 			float emberPhase = (_phase * 0.9f + i * 0.125f) % 1.0f;

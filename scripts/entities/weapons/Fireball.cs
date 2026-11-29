@@ -13,6 +13,7 @@ public partial class Fireball : Area2D
 
 	private Vector2 _startPos;
 	private CpuParticles2D _trail;
+	private PointLight2D _fireballLight;
 	private bool _isDestroyed = false;
 	private HashSet<ulong> _hitTargets = new HashSet<ulong>();
 
@@ -30,7 +31,7 @@ public partial class Fireball : Area2D
 			new Color(1.0f, 0.45f, 0.10f, 0.55f),
 			0.45f,
 			96);
-		GameResourceCache.CreateGlowLight(
+		_fireballLight = GameResourceCache.CreateGlowLight(
 			this,
 			"FireballLight",
 			Vector2.Zero,
@@ -157,10 +158,9 @@ public partial class Fireball : Area2D
 			return;
 		}
 
-		// Взрываемся только при контакте с твердыми препятствиями (стены, колонны, двери)
+		// Взрываемся только при контакте с твердыми препятствиями (стены, колонны)
 		if (hitNode is TileMapLayer ||
 			hitNode is StaticBody2D ||
-			hitNode is Door ||
 			hitNode.Name.ToString().Contains("Wall") ||
 			hitNode.Name.ToString().Contains("Collumn"))
 		{
@@ -173,53 +173,85 @@ public partial class Fireball : Area2D
 		if (_isDestroyed) return;
 		_isDestroyed = true;
 
-		Visible = false;
+		QueueRedraw();
+		if (GodotObject.IsInstanceValid(_fireballLight))
+		{
+			_fireballLight.Enabled = false;
+		}
 		SetDeferred("monitoring", false);
 		SetDeferred("monitorable", false);
 
 		float radiusScale = Mathf.Max(0.5f, ExplosionRadius / 45.0f);
-		var explosion = new FireballExplosion();
-		explosion.GlobalPosition = GlobalPosition;
-		explosion.Scale = Vector2.One * radiusScale;
-		explosion.Amount = Mathf.Clamp(Mathf.RoundToInt(35 * radiusScale), 35, 80);
-		GetParent().AddChild(explosion);
-		DungeonVisuals.SpawnMuzzleFlash(GetParent(), GlobalPosition, new Color(1.0f, 0.72f, 0.24f), 7.5f);
-		DungeonVisuals.SpawnImpactSparks(
-			GetParent(),
-			GlobalPosition,
-			Vector2.Up,
-			new Color(1.0f, 0.72f, 0.22f),
-			18,
-			70.0f,
-			180.0f,
-			1.1f);
+		Node host = GetParent() ?? GetTree()?.CurrentScene;
+		if (host != null && GodotObject.IsInstanceValid(host))
+		{
+			var explosion = new FireballExplosion();
+			explosion.GlobalPosition = GlobalPosition;
+			explosion.InitialRadiusScale = radiusScale;
+			explosion.InitialParticleAmount = Mathf.Clamp(Mathf.RoundToInt(35 * radiusScale), 35, 80);
+			host.AddChild(explosion);
+			DungeonVisuals.SpawnMuzzleFlash(host, GlobalPosition, new Color(1.0f, 0.72f, 0.24f), 7.5f * Mathf.Clamp(radiusScale, 0.8f, 1.8f));
+			DungeonVisuals.SpawnImpactSparks(
+				host,
+				GlobalPosition,
+				Vector2.Up,
+				new Color(1.0f, 0.72f, 0.22f),
+				18,
+				70.0f,
+				180.0f,
+				1.1f);
+		}
 
 		// Наносим АОЕ урон врагам в радиусе взрыва (избегая двойного полного урона по уже пробитым целям)
 		if (NetworkManager.Instance == null || NetworkManager.Instance.IsServerAuthority)
 		{
-			var enemies = GetTree().GetNodesInGroup("Enemies");
-			foreach (Node enemyNode in enemies)
+			var tree = GetTree();
+			if (tree != null)
 			{
-				if (enemyNode is Enemy enemy && GodotObject.IsInstanceValid(enemy) && enemy.CurrentHealth > 0)
+				var enemies = tree.GetNodesInGroup("Enemies");
+				foreach (Node enemyNode in enemies)
 				{
-					float dist = GlobalPosition.DistanceTo(enemy.GlobalPosition);
-					if (dist <= ExplosionRadius)
+					if (enemyNode is Enemy enemy && GodotObject.IsInstanceValid(enemy) && enemy.CurrentHealth > 0)
 					{
-						if (_hitTargets.Add(enemy.GetInstanceId()))
+						float dist = GlobalPosition.DistanceTo(enemy.GlobalPosition);
+						if (dist <= ExplosionRadius)
 						{
-							enemy.TakeDamage(Damage, GlobalPosition, 12.0f, false, false, OwnerPlayer);
-							enemy.ApplyStatusEffect(StatusEffectType.Burn, 3.0f, MathF.Max(4.0f, Damage * 0.35f));
+							if (_hitTargets.Add(enemy.GetInstanceId()))
+							{
+								enemy.TakeDamage(Damage, GlobalPosition, 12.0f, false, false, OwnerPlayer);
+								enemy.ApplyStatusEffect(StatusEffectType.Burn, 3.0f, MathF.Max(4.0f, Damage * 0.35f));
+							}
 						}
+					}
+				}
+
+				foreach (Node node in tree.GetNodesInGroup("ArenaBombs"))
+				{
+					if (node is ExplosiveBomb bomb && GodotObject.IsInstanceValid(bomb) && GlobalPosition.DistanceTo(bomb.GlobalPosition) <= ExplosionRadius)
+					{
+						bomb.TriggerByWeaponHit();
+					}
+				}
+
+				foreach (Node node in tree.GetNodesInGroup("Mimics"))
+				{
+					if (node is MimicChest mimic && GodotObject.IsInstanceValid(mimic) && GlobalPosition.DistanceTo(mimic.GlobalPosition) <= ExplosionRadius)
+					{
+						mimic.WakeUp();
 					}
 				}
 			}
 		}
 
-		if (_trail != null)
+		var exitTree = GetTree();
+		if (_trail != null && GodotObject.IsInstanceValid(_trail) && exitTree != null)
 		{
 			_trail.Emitting = false;
-			var timer = GetTree().CreateTimer(_trail.Lifetime, processAlways: false);
-			timer.Timeout += QueueFree;
+			var timer = exitTree.CreateTimer(_trail.Lifetime, processAlways: false);
+			timer.Timeout += () =>
+			{
+				if (GodotObject.IsInstanceValid(this)) QueueFree();
+			};
 		}
 		else
 		{
@@ -230,15 +262,19 @@ public partial class Fireball : Area2D
 
 public partial class FireballExplosion : CpuParticles2D
 {
+	public float InitialRadiusScale { get; set; } = 1.0f;
+	public int InitialParticleAmount { get; set; } = 35;
+
 	public override void _Ready()
 	{
-		Scale = Vector2.One;
+		float radiusScale = Mathf.Max(0.5f, InitialRadiusScale);
+		Scale = Vector2.One * radiusScale;
 		Texture = DungeonVisuals.GetPixelSquareTexture();
 		Material = GameResourceCache.GetUnshadedMaterial();
 		Emitting = true;
 		OneShot = true;
 		Explosiveness = 1.0f;
-		Amount = 35;
+		Amount = Mathf.Clamp(InitialParticleAmount, 20, 80);
 		Lifetime = 0.45f;
 		Spread = 180f;
 		Gravity = Vector2.Zero;
@@ -261,7 +297,14 @@ public partial class FireballExplosion : CpuParticles2D
 		gradient.Offsets = new float[] { 0.0f, 0.2f, 0.6f, 1.0f };
 		ColorRamp = gradient;
 
-		var timer = GetTree().CreateTimer(0.55f, processAlways: false);
-		timer.Timeout += QueueFree;
+		var tree = GetTree();
+		if (tree != null)
+		{
+			var timer = tree.CreateTimer(0.55f, processAlways: false);
+			timer.Timeout += () =>
+			{
+				if (GodotObject.IsInstanceValid(this)) QueueFree();
+			};
+		}
 	}
 }

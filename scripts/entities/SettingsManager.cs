@@ -6,6 +6,7 @@ public static class SettingsManager
 {
 	private const string ConfigPath = "user://settings.cfg";
 	private static bool _fontsConfigured = false;
+	private static bool _hasLoaded = false;
 
 	public static float ReverbRoomSize = 0.35f;
 	public static float ReverbDampness = 0.4f;
@@ -15,6 +16,7 @@ public static class SettingsManager
 	public static float Brightness = 1.0f;
 	public static int MaxFps = 60;
 	public static bool VSync = true;
+	public static bool Fullscreen = true;
 	public static float ScreenShake = 1.0f;
 
 	public static float MasterVolume = 80f;
@@ -34,6 +36,11 @@ public static class SettingsManager
 		{ "ability_2", Key.V }
 	};
 
+	public static readonly HashSet<Key> ReservedStaticKeys = new HashSet<Key>
+	{
+		Key.Shift, Key.Key1, Key.Key2, Key.Key3, Key.Tab, Key.Escape
+	};
+
 	public static Dictionary<string, Key> CreateDefaultKeyBinds()
 	{
 		return new Dictionary<string, Key>()
@@ -49,8 +56,101 @@ public static class SettingsManager
 		};
 	}
 
+	public static string FormatKeyShort(Key key)
+	{
+		return key switch
+		{
+			Key.Key0 => "0",
+			Key.Key1 => "1",
+			Key.Key2 => "2",
+			Key.Key3 => "3",
+			Key.Key4 => "4",
+			Key.Key5 => "5",
+			Key.Key6 => "6",
+			Key.Key7 => "7",
+			Key.Key8 => "8",
+			Key.Key9 => "9",
+			Key.Space => "SP",
+			Key.Shift => "SH",
+			Key.Ctrl => "CT",
+			Key.Alt => "AL",
+			Key.Tab => "TB",
+			Key.Up => "UP",
+			Key.Down => "DN",
+			Key.Left => "LT",
+			Key.Right => "RT",
+			Key.Enter => "EN",
+			Key.Backspace => "BS",
+			_ => FormatFallbackKeyShort(key)
+		};
+	}
+
+	private static string FormatFallbackKeyShort(Key key)
+	{
+		string s = key.ToString();
+		if (s.StartsWith("Kp", StringComparison.Ordinal) && s.Length > 2) return s.Substring(2, Math.Min(2, s.Length - 2));
+		return s.Length > 2 ? s.Substring(0, 2).ToUpperInvariant() : s.ToUpperInvariant();
+	}
+
+	public static string GetActionKeyLabel(string action, string fallback = "E")
+	{
+		if (KeyBinds.TryGetValue(action, out var k) && k != Key.None)
+		{
+			return FormatKeyShort(k);
+		}
+		return fallback;
+	}
+
+	public static void EnsureLoaded()
+	{
+		if (_hasLoaded) return;
+		LoadSettings();
+	}
+
+	private static float ReadFloat(ConfigFile cfg, string section, string key, float fallback)
+	{
+		Variant v = cfg.GetValue(section, key, fallback);
+		float val = v.VariantType switch
+		{
+			Variant.Type.Float => (float)v.AsDouble(),
+			Variant.Type.Int => (float)v.AsInt64(),
+			_ => fallback
+		};
+		return float.IsFinite(val) ? val : fallback;
+	}
+
+	private static int ReadInt(ConfigFile cfg, string section, string key, int fallback)
+	{
+		Variant v = cfg.GetValue(section, key, fallback);
+		return v.VariantType switch
+		{
+			Variant.Type.Int => (int)v.AsInt64(),
+			Variant.Type.Float => Mathf.RoundToInt((float)v.AsDouble()),
+			_ => fallback
+		};
+	}
+
+	private static bool ReadBool(ConfigFile cfg, string section, string key, bool fallback)
+	{
+		Variant v = cfg.GetValue(section, key, fallback);
+		return v.VariantType == Variant.Type.Bool ? v.AsBool() : fallback;
+	}
+
+	private static string ReadString(ConfigFile cfg, string section, string key, string fallback)
+	{
+		Variant v = cfg.GetValue(section, key, fallback);
+		return v.VariantType == Variant.Type.String ? v.AsString() : fallback;
+	}
+
+	public static int ClampMaxFps(int fps)
+	{
+		if (fps <= 0) return 0;
+		return Mathf.Clamp(fps, 30, 360);
+	}
+
 	public static void LoadSettings()
 	{
+		_hasLoaded = true;
 		EnsureAudioBuses();
 
 		var config = new ConfigFile();
@@ -62,28 +162,38 @@ public static class SettingsManager
 			return;
 		}
 
-		Brightness = Mathf.Clamp((float)config.GetValue("Display", "Brightness", 1.0f), 1.0f, 2.0f);
-		MaxFps = (int)config.GetValue("Display", "MaxFps", 60);
-		VSync = (bool)config.GetValue("Display", "VSync", true);
-		ScreenShake = Mathf.Clamp((float)config.GetValue("Display", "ScreenShake", 1.0f), 0.0f, 2.0f);
+		Brightness = Mathf.Clamp(ReadFloat(config, "Display", "Brightness", 1.0f), 1.0f, 2.0f);
+		MaxFps = ClampMaxFps(ReadInt(config, "Display", "MaxFps", 60));
+		VSync = ReadBool(config, "Display", "VSync", true);
+		Fullscreen = ReadBool(config, "Display", "Fullscreen", true);
+		ScreenShake = Mathf.Clamp(ReadFloat(config, "Display", "ScreenShake", 1.0f), 0.0f, 2.0f);
 
-		MasterVolume = Mathf.Clamp((float)config.GetValue("Audio", "MasterVolume", 80f), 0f, 100f);
-		MusicVolume = Mathf.Clamp((float)config.GetValue("Audio", "MusicVolume", 70f), 0f, 100f);
-		SFXVolume = Mathf.Clamp((float)config.GetValue("Audio", "SFXVolume", 70f), 0f, 100f);
-		string loadedName = (string)config.GetValue("Coop", "PlayerName", "Adventurer");
+		MasterVolume = Mathf.Clamp(ReadFloat(config, "Audio", "MasterVolume", 80f), 0f, 100f);
+		MusicVolume = Mathf.Clamp(ReadFloat(config, "Audio", "MusicVolume", 70f), 0f, 100f);
+		SFXVolume = Mathf.Clamp(ReadFloat(config, "Audio", "SFXVolume", 70f), 0f, 100f);
+		string loadedName = ReadString(config, "Coop", "PlayerName", "Adventurer");
 		CoopPlayerName = NetworkManager.SanitizePlayerName(loadedName, "Adventurer");
 
+		var defaults = CreateDefaultKeyBinds();
+		var usedKeys = new HashSet<Key>();
 		var actions = new List<string>(KeyBinds.Keys);
 		foreach (var action in actions)
 		{
+			Key resolved = defaults.TryGetValue(action, out var defKey) ? defKey : Key.None;
 			if (config.HasSectionKey("Binds", action))
 			{
-				Key loadedKey = (Key)(int)config.GetValue("Binds", action);
-				if (loadedKey != Key.None)
+				Key loadedKey = (Key)ReadInt(config, "Binds", action, (int)resolved);
+				if (loadedKey != Key.None && !ReservedStaticKeys.Contains(loadedKey) && !usedKeys.Contains(loadedKey))
 				{
-					KeyBinds[action] = loadedKey;
+					resolved = loadedKey;
 				}
 			}
+			if (usedKeys.Contains(resolved))
+			{
+				resolved = defaults.TryGetValue(action, out var fallbackDef) ? fallbackDef : Key.None;
+			}
+			KeyBinds[action] = resolved;
+			if (resolved != Key.None) usedKeys.Add(resolved);
 		}
 
 		ApplySettings();
@@ -95,8 +205,9 @@ public static class SettingsManager
 
 		var config = new ConfigFile();
 		config.SetValue("Display", "Brightness", Brightness);
-		config.SetValue("Display", "MaxFps", MaxFps);
+		config.SetValue("Display", "MaxFps", ClampMaxFps(MaxFps));
 		config.SetValue("Display", "VSync", VSync);
+		config.SetValue("Display", "Fullscreen", Fullscreen);
 		config.SetValue("Display", "ScreenShake", ScreenShake);
 
 		config.SetValue("Audio", "MasterVolume", MasterVolume);
@@ -109,7 +220,11 @@ public static class SettingsManager
 			config.SetValue("Binds", pair.Key, (int)pair.Value);
 		}
 
-		config.Save(ConfigPath);
+		Error saveErr = config.Save(ConfigPath);
+		if (saveErr != Error.Ok)
+		{
+			GD.PrintErr($"[SettingsManager] Failed to save settings to {ConfigPath}: {saveErr}");
+		}
 	}
 
 	public static void ApplySettings()
@@ -117,8 +232,15 @@ public static class SettingsManager
 		EnsureAudioBuses();
 		ApplyFontQualityFixes();
 
-		Engine.MaxFps = MaxFps;
+		Engine.MaxFps = ClampMaxFps(MaxFps);
 		DisplayServer.WindowSetVsyncMode(VSync ? DisplayServer.VSyncMode.Enabled : DisplayServer.VSyncMode.Disabled);
+		DisplayServer.WindowMode desiredMode = Fullscreen
+			? DisplayServer.WindowMode.Fullscreen
+			: DisplayServer.WindowMode.Windowed;
+		if (DisplayServer.WindowGetMode() != desiredMode)
+		{
+			DisplayServer.WindowSetMode(desiredMode);
+		}
 
 		SetBusVolume("Master", MasterVolume);
 		SetBusVolume("Music", MusicVolume);

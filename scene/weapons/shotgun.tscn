@@ -44,15 +44,15 @@ animations = [{
 "duration": 1.0,
 "texture": ExtResource("2_wquaf")
 }],
-"loop": true,
+"loop": false,
 "name": &"reload",
-"speed": 5.0
+"speed": 3.5
 }, {
 "frames": [{
 "duration": 1.0,
 "texture": ExtResource("8_dvio8")
 }],
-"loop": true,
+"loop": false,
 "name": &"shoot",
 "speed": 5.0
 }]
@@ -66,7 +66,7 @@ offset = Vector2(3, -1)
 
 [node name="AnimatedSprite2D" type="AnimatedSprite2D" parent="."]
 sprite_frames = SubResource("SpriteFrames_upax4")
-animation = &"shoot"
+animation = &"idle"
 offset = Vector2(3, -1)
 
 [node name="Marker2D" type="Marker2D" parent="."]

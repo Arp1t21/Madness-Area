@@ -39,7 +39,7 @@ public partial class ExitLadder : Area2D, IInteractable
 
 		_promptLabel = new Label
 		{
-			Text = "[E] Descend",
+			Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Descend",
 			Visible = false
 		};
 		DungeonVisuals.StyleWorldPromptLabel(_promptLabel, DungeonVisuals.Emerald, -22.0f);
@@ -54,6 +54,7 @@ public partial class ExitLadder : Area2D, IInteractable
 	private float _graceRemaining = 0.0f;
 	private int _lastBroadcastSec = -1;
 	private bool _descending = false;
+	private bool _localMarkedReady = false;
 	private const float CoopGraceDuration = 10.0f;
 
 	private bool IsCoopSession => NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession;
@@ -88,7 +89,8 @@ public partial class ExitLadder : Area2D, IInteractable
 			return;
 		}
 
-		if (player == null || !player.IsLocalPlayer || player.IsDead || _descending) return;
+		if (player == null || !player.IsLocalPlayer || player.IsDead || _descending || _localMarkedReady) return;
+		_localMarkedReady = true;
 		player.UnregisterInteractable(this);
 		ShowPrompt(false);
 
@@ -108,7 +110,7 @@ public partial class ExitLadder : Area2D, IInteractable
 		if (!IsServerAuthority || _descending) return;
 		long senderPeerId = Multiplayer.GetRemoteSenderId();
 		Player p = NetworkManager.GetPlayerByPeerId(GetTree(), senderPeerId);
-		if (p != null && !p.IsDead)
+		if (p != null && GodotObject.IsInstanceValid(p) && !p.IsDead && p.GlobalPosition.DistanceTo(GlobalPosition) <= 64.0f)
 		{
 			MarkPeerReadyOnServer(senderPeerId);
 		}
@@ -180,14 +182,21 @@ public partial class ExitLadder : Area2D, IInteractable
 
 	public void ShowPrompt(bool show)
 	{
-		if (_promptLabel != null) {
-			_promptLabel.Visible = show;
+		if (_promptLabel != null)
+		{
+			if (show && (!_localMarkedReady && !_descending))
+			{
+				_promptLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Descend";
+			}
+			_promptLabel.Visible = show && !_localMarkedReady && !_descending;
 		}
 	}
 
 	private void OnAreaEntered(Area2D area)
 	{
-		if (area.GetParent() is Player player) {
+		if (area.GetParent() is Player player)
+		{
+			if (_descending || _localMarkedReady) return;
 			if (IsCoopSession && (!player.IsLocalPlayer || player.IsDead)) return;
 			player.RegisterInteractable(this);
 		}
@@ -195,7 +204,9 @@ public partial class ExitLadder : Area2D, IInteractable
 
 	private void OnAreaExited(Area2D area)
 	{
-		if (area.GetParent() is Player player) {
+		if (area.GetParent() is Player player)
+		{
+			if (IsCoopSession && !player.IsLocalPlayer) return;
 			player.UnregisterInteractable(this);
 		}
 	}

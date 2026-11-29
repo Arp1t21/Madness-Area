@@ -9,6 +9,7 @@ Speed = 52.0
 MaxHealth = 20
 Damage = 8
 AttackRange = 22.0
+PreAttackDelay = 0.35
 StopDuration = 0.16
 CoinDropChance = 0.3
 ManaCrystalDropChance = 0.45

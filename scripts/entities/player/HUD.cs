@@ -26,7 +26,6 @@ public partial class HUD : CanvasLayer
 	private Label _timeLabel;
 	private Control _announcementBanner;
 	private Label _announcementLabel;
-	private Control _markersContainer;
 	private float _time = 5.0f;
 	private bool _isCountingDown = true;
 	public bool IsCountingDown => _isCountingDown;
@@ -38,8 +37,13 @@ public partial class HUD : CanvasLayer
 	private Color _lastAmmoColor = Colors.Transparent;
 	private string _lastFloorText = null;
 	private Color _lastFloorColor = Colors.Transparent;
+	private string _lastWaveStatusText = null;
+	private Color _lastWaveStatusColor = Colors.Transparent;
 	private Panel _floorBadgePanel;
 	private StyleBoxFlat _floorBadgeStyle;
+	private Panel _waveStatusBadgePanel;
+	private StyleBoxFlat _waveStatusBadgeStyle;
+	private Label _waveStatusLabel;
 	private ArrowIndicator _arrowIndicator;
 	private ArrowIndicator _shopArrowIndicator;
 
@@ -87,25 +91,67 @@ public partial class HUD : CanvasLayer
 	{
 		public PanelContainer Card;
 		public StyleBoxFlat CardStyle;
+		public Control ClipAncestor;
 		public string Title;
 		public string TooltipTag;
 		public string Description;
 		public Color Accent;
+		public Color NormalBg;
+		public Color HoverBg;
 	}
 
+	private sealed class TabAbilityStatusRef
+	{
+		public int SlotKind; // 1 = Q, 2 = V, 3 = Berserker RMB
+		public PanelContainer Pill;
+		public Label Label;
+	}
+
+	private MinimapUI _minimapUI;
+	private ColorRect _tabDimmer;
 	private PanelContainer _tabOverlay;
+	private Label _tabHeroLabel;
+	private PanelContainer _tabSpPill;
+	private Label _tabSpLabel;
+	private Label _tabRunInfoLabel;
+	private PanelContainer _tabEventPill;
+	private Label _tabEventLabel;
+	private Label _tabGoldLabel;
+	private ScrollContainer _tabLeftScroll;
+	private ScrollContainer _tabRightScroll;
+	private VBoxContainer _tabAbilitiesList;
+	private HBoxContainer _tabWeaponsRow;
+	private Label _tabStatHpVal;
+	private Label _tabStatMpVal;
+	private Label _tabStatDmgVal;
+	private Label _tabStatRofVal;
+	private Label _tabStatCritVal;
+	private Label _tabStatSpdVal;
+	private Label _tabStatHprVal;
+	private Label _tabStatMprVal;
+	private Label _tabStatMeleeResVal;
+	private Label _tabStatRangedResVal;
+	private Label _tabStatEffectResVal;
+	private Control _tabStatMadCell;
+	private Label _tabStatMadVal;
 	private VBoxContainer _tabPartySection;
-	private VBoxContainer _tabRelicsSection;
-	private VBoxContainer _tabUpgradesSection;
-	private ColorRect _tabSectionsDivider;
+	private Label _tabRelicsHeaderLabel;
+	private Label _tabUpgradesHeaderLabel;
 	private Control _upgradesContainer;
 	private Label _relicsEmptyLabel;
+	private Label _upgradesEmptyLabel;
 	private bool _isTabOpen = false;
+	private float _tabLiveRefreshTimer = 0.0f;
+	private int _lastTabSlotIndex = -1;
+	private bool _lastMadnessVisible = false;
+	private Font _cachedRelicTitleFont;
 	private Tween _statsFadeTween;
 	private int _lastRelicCount = -1;
 	private int _lastShopStacks = -1;
 	private readonly System.Collections.Generic.List<TabCardEntry> _tabCardEntries =
 		new System.Collections.Generic.List<TabCardEntry>();
+	private readonly System.Collections.Generic.List<TabAbilityStatusRef> _tabAbilityStatusRefs =
+		new System.Collections.Generic.List<TabAbilityStatusRef>(3);
 	private PanelContainer _tabTooltipPanel;
 	private Label _tabTooltipTitleLabel;
 	private PanelContainer _tabTooltipTagPill;
@@ -177,7 +223,6 @@ public partial class HUD : CanvasLayer
 		_manaBar = _hudRoot.GetNodeOrNull<ProgressBar>("HealthUI/ManaBar");
 		_mpLabel = _hudRoot.GetNodeOrNull<Label>("HealthUI/MPLabel");
 		_timeLabel = _hudRoot.GetNodeOrNull<Label>("TimerControl/Label");
-		_markersContainer = _hudRoot.GetNodeOrNull<Control>("HealthUI/HealthBar/Markers");
 
 		var silverFont = GameResourceCache.GetSilverFont();
 		StyleTopWidgetsAndVitals(timerControl, coinControl, healthUI, silverFont);
@@ -228,7 +273,6 @@ public partial class HUD : CanvasLayer
 		if (font != null) {
 			_announcementLabel.AddThemeFontOverride("font", font);
 		}
-		_announcementLabel.AddThemeConstantOverride("letter_spacing", 2);
 
 		_announcementLabel.AddThemeFontSizeOverride("font_size", 22);
 		_announcementLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.85f, 0.30f));
@@ -307,6 +351,8 @@ public partial class HUD : CanvasLayer
 		CreateBossBarUI(font);
 		CreateCoopPartyAndBannersUI(font);
 		CreateStatsPanelUI(font);
+		_minimapUI = new MinimapUI();
+		_hudRoot.AddChild(_minimapUI);
 		CreateTabOverlayUI(font);
 		CallDeferred(nameof(UpdateRelicsUI));
 		CallDeferred(nameof(SyncInitialFloorEventUI));
@@ -350,14 +396,16 @@ public partial class HUD : CanvasLayer
 			}
 		}
 
-		// Пилюля под монетами (слева сверху)
+		// Пилюля под монетами (верхний элемент правого столбика)
 		if (coinControl != null)
 		{
 			coinControl.MouseFilter = Control.MouseFilterEnum.Ignore;
+			coinControl.SetAnchorsPreset(Control.LayoutPreset.TopRight);
+			coinControl.GrowHorizontal = Control.GrowDirection.Begin;
 			coinControl.OffsetTop = 6;
 			coinControl.OffsetBottom = 36;
-			coinControl.OffsetLeft = 10;
-			coinControl.OffsetRight = 128;
+			coinControl.OffsetLeft = -148;
+			coinControl.OffsetRight = -10;
 			var coinPill = new Panel
 			{
 				MouseFilter = Control.MouseFilterEnum.Ignore,
@@ -565,8 +613,21 @@ public partial class HUD : CanvasLayer
 		_healthUI.OffsetRight = _healthUI.OffsetLeft + labelStartX + labelWidth + rightMargin;
 	}
 
+	public override void _Notification(int what)
+	{
+		if ((what == NotificationApplicationFocusOut || what == NotificationPaused) && _isTabOpen)
+		{
+			SetTabOpen(false);
+		}
+	}
+
 	public override void _Process(double delta)
 	{
+		if (_isTabOpen && (Engine.TimeScale == 0 || GetTree().Paused || !Input.IsKeyPressed(Key.Tab) || Player.IsAnyModalUiOpen(GetTree())))
+		{
+			SetTabOpen(false);
+		}
+
 		if (Engine.TimeScale == 0) return;
 
 		if (!IsInstanceValid(_player) || _player.IsQueuedForDeletion())
@@ -585,7 +646,9 @@ public partial class HUD : CanvasLayer
 				float maxHp = _player.MaxHealthEffective;
 				_healthBar.MaxValue = maxHp;
 				_healthBar.Value = _player.CurrentHealth;
-				_hpLabel.Text = $"{(int)_player.CurrentHealth}/{(int)maxHp}";
+				int dispHp = _player.CurrentHealth > 0.0f ? Mathf.Max(1, Mathf.CeilToInt(_player.CurrentHealth)) : 0;
+				int dispMaxHp = Mathf.Max(1, Mathf.CeilToInt(maxHp));
+				_hpLabel.Text = $"{dispHp}/{dispMaxHp}";
 
 				float hpRatio = maxHp > 0.01f ? Mathf.Clamp(_player.CurrentHealth / maxHp, 0.0f, 1.0f) : 0.0f;
 				if (_hpTrailRatio < hpRatio)
@@ -655,7 +718,20 @@ public partial class HUD : CanvasLayer
 		UpdateStatusEffectsUI();
 		UpdateWeaponsUI();
 		UpdateBossBarUI();
-		UpdateTabHoverTooltip();
+		if (IsInstanceValid(_minimapUI))
+		{
+			_minimapUI.UpdateMinimap(_player, GetLevelCached());
+		}
+		if (_isTabOpen)
+		{
+			_tabLiveRefreshTimer -= (float)delta;
+			if (_tabLiveRefreshTimer <= 0.0f)
+			{
+				_tabLiveRefreshTimer = 0.15f;
+				RefreshTabDynamicHeaderAndStats();
+			}
+		}
+		UpdateTabHoverTooltip((float)delta);
 
 		if (NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession)
 		{
@@ -675,12 +751,34 @@ public partial class HUD : CanvasLayer
 
 	public override void _Input(InputEvent @event)
 	{
-		if (@event is InputEventKey kb && kb.Pressed && !kb.Echo && kb.Keycode == Key.Tab)
+		if (@event is InputEventKey kb)
 		{
-			if (Engine.TimeScale == 0 || GetTree().Paused) return;
-			if (GetTree().Root.GetNodeOrNull("CoopPauseMenu") != null) return;
-			ToggleTabOverlay();
-			GetViewport().SetInputAsHandled();
+			if (kb.Keycode == Key.Tab)
+			{
+				if (kb.Pressed)
+				{
+					if (!kb.Echo && !_isTabOpen)
+					{
+						if (Engine.TimeScale > 0 && !GetTree().Paused && !Player.IsAnyModalUiOpen(GetTree()))
+						{
+							SetTabOpen(true);
+						}
+					}
+					if (_isTabOpen)
+					{
+						GetViewport().SetInputAsHandled();
+					}
+				}
+				else if (_isTabOpen)
+				{
+					SetTabOpen(false);
+					GetViewport().SetInputAsHandled();
+				}
+			}
+			else if (kb.Pressed && kb.Keycode == Key.Escape && _isTabOpen)
+			{
+				SetTabOpen(false);
+			}
 		}
 	}
 
@@ -922,6 +1020,7 @@ public partial class HUD : CanvasLayer
 
 	private void CreateFloorAndEnemiesUI(Font font)
 	{
+		// 2-я строка правого столбика (под монетами): Этаж
 		_floorBadgePanel = new Panel
 		{
 			Name = "FloorBadgePanel",
@@ -929,10 +1028,10 @@ public partial class HUD : CanvasLayer
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
 		_floorBadgePanel.SetAnchorsPreset(Control.LayoutPreset.TopRight);
-		_floorBadgePanel.OffsetLeft = -196;
+		_floorBadgePanel.OffsetLeft = -148;
 		_floorBadgePanel.OffsetRight = -10;
-		_floorBadgePanel.OffsetTop = 6;
-		_floorBadgePanel.OffsetBottom = 36;
+		_floorBadgePanel.OffsetTop = 40;
+		_floorBadgePanel.OffsetBottom = 66;
 		_floorBadgeStyle = DungeonVisuals.CreatePanelStyle(
 			new Color(0.05f, 0.055f, 0.085f, 0.90f),
 			new Color(0.60f, 0.50f, 0.30f, 0.78f),
@@ -945,16 +1044,54 @@ public partial class HUD : CanvasLayer
 		_floorEnemiesLabel.Name = "FloorEnemiesLabel";
 		_floorEnemiesLabel.LayoutMode = 1;
 		_floorEnemiesLabel.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-		_floorEnemiesLabel.OffsetLeft = 7;
-		_floorEnemiesLabel.OffsetRight = -7;
+		_floorEnemiesLabel.OffsetLeft = 6;
+		_floorEnemiesLabel.OffsetRight = -6;
 		_floorEnemiesLabel.HorizontalAlignment = HorizontalAlignment.Center;
 		_floorEnemiesLabel.VerticalAlignment = VerticalAlignment.Center;
 		if (font != null) _floorEnemiesLabel.AddThemeFontOverride("font", font);
-		_floorEnemiesLabel.AddThemeFontSizeOverride("font_size", 21);
+		_floorEnemiesLabel.AddThemeFontSizeOverride("font_size", 19);
 		_floorEnemiesLabel.AddThemeColorOverride("font_color", new Color(0.95f, 0.88f, 0.7f));
 		DungeonVisuals.ApplyPixelOutline(_floorEnemiesLabel, 2);
 		_floorBadgePanel.AddChild(_floorEnemiesLabel);
 
+		// 3-я строка правого столбика: Активность волны (PREPARE / IN BATTLE / CLEARED)
+		_waveStatusBadgePanel = new Panel
+		{
+			Name = "WaveStatusBadgePanel",
+			LayoutMode = 1,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		_waveStatusBadgePanel.SetAnchorsPreset(Control.LayoutPreset.TopRight);
+		_waveStatusBadgePanel.OffsetLeft = -148;
+		_waveStatusBadgePanel.OffsetRight = -10;
+		_waveStatusBadgePanel.OffsetTop = 70;
+		_waveStatusBadgePanel.OffsetBottom = 96;
+		_waveStatusBadgeStyle = DungeonVisuals.CreatePanelStyle(
+			new Color(0.05f, 0.055f, 0.085f, 0.90f),
+			new Color(0.60f, 0.50f, 0.30f, 0.78f),
+			2, 4, 4);
+		_waveStatusBadgePanel.AddThemeStyleboxOverride("panel", _waveStatusBadgeStyle);
+		_hudRoot.AddChild(_waveStatusBadgePanel);
+		DungeonVisuals.AttachFrameAccent(_waveStatusBadgePanel, DungeonVisuals.BrassDim, 2);
+
+		_waveStatusLabel = new Label
+		{
+			Name = "WaveStatusLabel",
+			LayoutMode = 1,
+			HorizontalAlignment = HorizontalAlignment.Center,
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		_waveStatusLabel.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+		_waveStatusLabel.OffsetLeft = 6;
+		_waveStatusLabel.OffsetRight = -6;
+		if (font != null) _waveStatusLabel.AddThemeFontOverride("font", font);
+		_waveStatusLabel.AddThemeFontSizeOverride("font_size", 18);
+		_waveStatusLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.86f, 0.46f));
+		DungeonVisuals.ApplyPixelOutline(_waveStatusLabel, 2);
+		_waveStatusBadgePanel.AddChild(_waveStatusLabel);
+
+		// 4-я строка правого столбика (при наличии события этажа)
 		_eventBadgePanel = new Panel
 		{
 			Name = "FloorEventBadgePanel",
@@ -963,10 +1100,10 @@ public partial class HUD : CanvasLayer
 			Visible = false
 		};
 		_eventBadgePanel.SetAnchorsPreset(Control.LayoutPreset.TopRight);
-		_eventBadgePanel.OffsetLeft = -196;
+		_eventBadgePanel.OffsetLeft = -148;
 		_eventBadgePanel.OffsetRight = -10;
-		_eventBadgePanel.OffsetTop = 38;
-		_eventBadgePanel.OffsetBottom = 61;
+		_eventBadgePanel.OffsetTop = 100;
+		_eventBadgePanel.OffsetBottom = 123;
 		_eventBadgePanel.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
 			new Color(0.08f, 0.04f, 0.05f, 0.88f),
 			new Color(0.95f, 0.62f, 0.24f, 0.80f),
@@ -981,7 +1118,7 @@ public partial class HUD : CanvasLayer
 		};
 		_eventBadgeLabel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
 		if (font != null) _eventBadgeLabel.AddThemeFontOverride("font", font);
-		_eventBadgeLabel.AddThemeFontSizeOverride("font_size", 16);
+		_eventBadgeLabel.AddThemeFontSizeOverride("font_size", 15);
 		_eventBadgeLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.82f, 0.42f));
 		DungeonVisuals.ApplyPixelOutline(_eventBadgeLabel, 1);
 		_eventBadgePanel.AddChild(_eventBadgeLabel);
@@ -1223,6 +1360,14 @@ public partial class HUD : CanvasLayer
 			}
 		}
 
+		if (_isTabOpen)
+		{
+			_lastHoveredWeapon = null;
+			_lastHoveredAbilitySlot = null;
+			if (IsInstanceValid(_weaponTooltipPanel)) _weaponTooltipPanel.Visible = false;
+			return;
+		}
+
 		// Если мышка не на слоте в HUD — проверяем наведение курсора на оружие на земле
 		if (hoveredWeapon == null)
 		{
@@ -1281,9 +1426,11 @@ public partial class HUD : CanvasLayer
 
 				float posX = openLeft ? (mouseScreenPos.X - cardSize.X) : mouseScreenPos.X;
 				float posY = openUp ? (mouseScreenPos.Y - cardSize.Y) : mouseScreenPos.Y;
+				posX = Mathf.Clamp(posX, 6.0f, Mathf.Max(6.0f, viewSize.X - cardSize.X - 6.0f));
+				posY = Mathf.Clamp(posY, 6.0f, Mathf.Max(6.0f, viewSize.Y - cardSize.Y - 6.0f));
 
 				_weaponTooltipPanel.Position = new Vector2(posX, posY);
-				_weaponTooltipPanel.PivotOffset = mouseScreenPos - _weaponTooltipPanel.Position;
+				_weaponTooltipPanel.PivotOffset = (mouseScreenPos - _weaponTooltipPanel.Position).Clamp(Vector2.Zero, cardSize);
 				_weaponTooltipPanel.Scale = new Vector2(_tooltipScaleAnim, _tooltipScaleAnim);
 				_weaponTooltipPanel.Visible = true;
 			}
@@ -1328,35 +1475,44 @@ public partial class HUD : CanvasLayer
 		int enemies = _waveManager != null ? _waveManager.EnemiesRemaining : 0;
 		bool active = _waveManager != null && _waveManager.WaveInProgress;
 
+		SetLabelState(
+			_floorEnemiesLabel,
+			$"FLOOR {floor}",
+			DungeonVisuals.Parchment,
+			ref _lastFloorText,
+			ref _lastFloorColor);
+
+		if (!IsInstanceValid(_waveStatusLabel)) return;
+
 		if (_isCountingDown)
 		{
-			if (_floorBadgeStyle != null) _floorBadgeStyle.BorderColor = new Color(0.86f, 0.70f, 0.30f, 0.82f);
+			if (_waveStatusBadgeStyle != null) _waveStatusBadgeStyle.BorderColor = new Color(0.86f, 0.70f, 0.30f, 0.84f);
 			SetLabelState(
-				_floorEnemiesLabel,
-				$"FLOOR {floor}  |  PREPARE",
+				_waveStatusLabel,
+				"PREPARE",
 				new Color(1.0f, 0.86f, 0.46f),
-				ref _lastFloorText,
-				ref _lastFloorColor);
+				ref _lastWaveStatusText,
+				ref _lastWaveStatusColor);
 		}
 		else if (active || enemies > 0)
 		{
-			if (_floorBadgeStyle != null) _floorBadgeStyle.BorderColor = new Color(0.85f, 0.36f, 0.32f, 0.84f);
+			if (_waveStatusBadgeStyle != null) _waveStatusBadgeStyle.BorderColor = new Color(0.85f, 0.36f, 0.32f, 0.86f);
 			SetLabelState(
-				_floorEnemiesLabel,
-				$"FLOOR {floor}  |  IN BATTLE",
+				_waveStatusLabel,
+				"IN BATTLE",
 				new Color(1.0f, 0.58f, 0.48f),
-				ref _lastFloorText,
-				ref _lastFloorColor);
+				ref _lastWaveStatusText,
+				ref _lastWaveStatusColor);
 		}
 		else
 		{
-			if (_floorBadgeStyle != null) _floorBadgeStyle.BorderColor = new Color(0.32f, 0.84f, 0.50f, 0.84f);
+			if (_waveStatusBadgeStyle != null) _waveStatusBadgeStyle.BorderColor = new Color(0.32f, 0.84f, 0.50f, 0.86f);
 			SetLabelState(
-				_floorEnemiesLabel,
-				$"FLOOR {floor}  |  CLEARED",
+				_waveStatusLabel,
+				"CLEARED",
 				new Color(0.45f, 1.0f, 0.55f),
-				ref _lastFloorText,
-				ref _lastFloorColor);
+				ref _lastWaveStatusText,
+				ref _lastWaveStatusColor);
 		}
 	}
 
@@ -1368,8 +1524,8 @@ public partial class HUD : CanvasLayer
 		_bossBarContainer.SetAnchorsPreset(Control.LayoutPreset.CenterTop);
 		_bossBarContainer.OffsetLeft = -161;
 		_bossBarContainer.OffsetRight = 161;
-		_bossBarContainer.OffsetTop = 32;
-		_bossBarContainer.OffsetBottom = 74;
+		_bossBarContainer.OffsetTop = 42;
+		_bossBarContainer.OffsetBottom = 84;
 		_bossBarContainer.Visible = false;
 		_hudRoot.AddChild(_bossBarContainer);
 
@@ -1448,7 +1604,9 @@ public partial class HUD : CanvasLayer
 		}
 
 		_bossBarContainer.Visible = true;
-		_bossNameLabel.Text = $"{activeBoss.DisplayName} ({(int)Math.Ceiling(activeBoss.CurrentHealth)}/{(int)activeBoss.MaxHealthScaled})";
+		int curBossHp = Mathf.Max(1, (int)Math.Ceiling(activeBoss.CurrentHealth));
+		int maxBossHp = Mathf.Max(curBossHp, (int)Math.Ceiling(activeBoss.MaxHealthScaled));
+		_bossNameLabel.Text = $"{activeBoss.DisplayName} ({curBossHp}/{maxBossHp})";
 		_bossHealthBar.MaxValue = activeBoss.MaxHealthScaled;
 		_bossHealthBar.Value = activeBoss.CurrentHealth;
 	}
@@ -1535,97 +1693,497 @@ public partial class HUD : CanvasLayer
 		return DungeonVisuals.GetRelicIconTexture(relicId);
 	}
 
-	private static PanelContainer CreateStyledRelicEntryCard(
+	private static PanelContainer CreateTabIconTile(
 		Texture2D iconTex,
-		string title,
-		string countTag,
+		string stackTag,
+		bool isMultiStack,
 		Color accent,
 		Font titleFont,
-		out StyleBoxFlat cardStyle)
+		out StyleBoxFlat tileStyle,
+		out Color normalBg,
+		out Color hoverBg)
 	{
-		var card = new PanelContainer
+		normalBg = new Color(0.062f, 0.068f, 0.112f, 0.96f);
+		hoverBg = new Color(0.115f, 0.130f, 0.210f, 0.99f);
+
+		var tile = new PanelContainer
 		{
-			CustomMinimumSize = new Vector2(158, 0),
+			CustomMinimumSize = new Vector2(50, 50),
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		cardStyle = DungeonVisuals.CreatePillStyle(
-			new Color(0.068f, 0.075f, 0.118f, 0.94f),
+		tileStyle = DungeonVisuals.CreatePanelStyle(
+			normalBg,
 			new Color(accent.R, accent.G, accent.B, 0.72f),
-			1, 4, 7, 4);
-		card.AddThemeStyleboxOverride("panel", cardStyle);
+			1, 4, 2, new Color(0f, 0f, 0f, 0.45f));
+		tileStyle.ContentMarginLeft = 2;
+		tileStyle.ContentMarginRight = 2;
+		tileStyle.ContentMarginTop = 2;
+		tileStyle.ContentMarginBottom = 2;
+		tile.AddThemeStyleboxOverride("panel", tileStyle);
 
-		var hbox = new HBoxContainer
+		var root = new Control
 		{
+			CustomMinimumSize = new Vector2(44, 44),
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		hbox.AddThemeConstantOverride("separation", 6);
-		card.AddChild(hbox);
+		tile.AddChild(root);
 
-		var iconFrame = new PanelContainer
+		// Subtle top highlight line
+		var sheen = new ColorRect
 		{
-			CustomMinimumSize = new Vector2(20, 20),
-			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+			Color = new Color(accent.R, accent.G, accent.B, 0.16f),
+			Position = new Vector2(2, 1),
+			Size = new Vector2(40, 2),
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		iconFrame.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
-			new Color(0.03f, 0.035f, 0.058f, 0.96f),
-			new Color(accent.R, accent.G, accent.B, 0.55f),
-			1, 3, 2, 2));
-		hbox.AddChild(iconFrame);
+		root.AddChild(sheen);
 
 		var icon = new TextureRect
 		{
 			Texture = iconTex,
 			TextureFilter = CanvasItem.TextureFilterEnum.Nearest,
-			CustomMinimumSize = new Vector2(14, 14),
 			ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
 			StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+			Position = new Vector2(5, 5),
+			Size = new Vector2(34, 34),
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		iconFrame.AddChild(icon);
+		root.AddChild(icon);
 
-		var titleLbl = new Label
+		if (!string.IsNullOrEmpty(stackTag))
+		{
+			var badge = new PanelContainer
+			{
+				LayoutMode = 1,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			badge.SetAnchorsPreset(Control.LayoutPreset.BottomRight);
+			badge.GrowHorizontal = Control.GrowDirection.Begin;
+			badge.GrowVertical = Control.GrowDirection.Begin;
+			badge.OffsetRight = 0;
+			badge.OffsetBottom = 0;
+			badge.OffsetLeft = -22;
+			badge.OffsetTop = -15;
+			badge.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
+				isMultiStack
+					? new Color(accent.R * 0.28f, accent.G * 0.28f, accent.B * 0.28f, 0.96f)
+					: new Color(0.05f, 0.055f, 0.09f, 0.92f),
+				isMultiStack
+					? new Color(accent.R, accent.G, accent.B, 0.88f)
+					: new Color(0.45f, 0.48f, 0.58f, 0.72f),
+				1, 2, 3, 0));
+			root.AddChild(badge);
+
+			var badgeLbl = new Label
+			{
+				Text = stackTag,
+				HorizontalAlignment = HorizontalAlignment.Center,
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (titleFont != null) badgeLbl.AddThemeFontOverride("font", titleFont);
+			badgeLbl.AddThemeFontSizeOverride("font_size", 11);
+			badgeLbl.AddThemeColorOverride("font_color", isMultiStack ? Colors.White : new Color(0.80f, 0.84f, 0.90f));
+			DungeonVisuals.ApplyPixelOutline(badgeLbl, 1);
+			badge.AddChild(badgeLbl);
+		}
+
+		return tile;
+	}
+
+	private PanelContainer BuildTabAbilityCard(
+		int slotKind,
+		Texture2D iconTex,
+		string keyText,
+		string title,
+		int level,
+		int maxLevel,
+		bool isPassiveSpecial,
+		string statsLine,
+		Color accent,
+		Font titleFont,
+		Font bodyFont,
+		out StyleBoxFlat cardStyle,
+		out Color normalBg,
+		out Color hoverBg)
+	{
+		bool unlocked = isPassiveSpecial || level > 0;
+		normalBg = unlocked
+			? new Color(0.064f, 0.070f, 0.114f, 0.96f)
+			: new Color(0.048f, 0.052f, 0.080f, 0.86f);
+		hoverBg = unlocked
+			? new Color(0.112f, 0.126f, 0.200f, 0.99f)
+			: new Color(0.082f, 0.088f, 0.132f, 0.95f);
+
+		var card = new PanelContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		cardStyle = DungeonVisuals.CreatePillStyle(
+			normalBg,
+			unlocked ? new Color(accent.R, accent.G, accent.B, 0.74f) : new Color(0.32f, 0.34f, 0.42f, 0.65f),
+			1, 4, 6, 4);
+		card.AddThemeStyleboxOverride("panel", cardStyle);
+
+		var row = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+		row.AddThemeConstantOverride("separation", 7);
+		card.AddChild(row);
+
+		// Icon socket (36x36 with 28x28 crisp icon)
+		var iconBox = new PanelContainer
+		{
+			CustomMinimumSize = new Vector2(36, 36),
+			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		iconBox.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
+			new Color(0.030f, 0.034f, 0.056f, 0.98f),
+			unlocked ? new Color(accent.R, accent.G, accent.B, 0.68f) : new Color(0.28f, 0.30f, 0.38f, 0.60f),
+			1, 3, 3, 3));
+		row.AddChild(iconBox);
+
+		var icon = new TextureRect
+		{
+			Texture = iconTex,
+			TextureFilter = CanvasItem.TextureFilterEnum.Nearest,
+			CustomMinimumSize = new Vector2(28, 28),
+			ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+			StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+			Modulate = unlocked ? Colors.White : new Color(0.45f, 0.46f, 0.52f, 0.78f),
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		iconBox.AddChild(icon);
+
+		// Middle info column
+		var infoVBox = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		infoVBox.AddThemeConstantOverride("separation", 2);
+		row.AddChild(infoVBox);
+
+		var topRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+		topRow.AddThemeConstantOverride("separation", 5);
+		infoVBox.AddChild(topRow);
+
+		// Keybind badge
+		var keyPill = new PanelContainer
+		{
+			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		keyPill.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
+			new Color(0.09f, 0.10f, 0.16f, 0.96f),
+			unlocked ? accent : new Color(0.42f, 0.44f, 0.52f, 0.75f),
+			1, 2, 4, 0));
+		topRow.AddChild(keyPill);
+
+		var keyLbl = new Label
+		{
+			Text = keyText,
+			HorizontalAlignment = HorizontalAlignment.Center,
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (titleFont != null) keyLbl.AddThemeFontOverride("font", titleFont);
+		keyLbl.AddThemeFontSizeOverride("font_size", 11);
+		keyLbl.AddThemeColorOverride("font_color", unlocked ? DungeonVisuals.Parchment : new Color(0.58f, 0.60f, 0.68f));
+		DungeonVisuals.ApplyPixelOutline(keyLbl, 1);
+		keyPill.AddChild(keyLbl);
+
+		// Ability title
+		var nameLbl = new Label
 		{
 			Text = title,
 			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
 			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
 			VerticalAlignment = VerticalAlignment.Center,
+			ClipText = true,
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		if (titleFont != null) titleLbl.AddThemeFontOverride("font", titleFont);
-		titleLbl.AddThemeFontSizeOverride("font_size", 15);
-		titleLbl.AddThemeColorOverride("font_color", accent.Lerp(Colors.White, 0.38f));
-		DungeonVisuals.ApplyPixelOutline(titleLbl, 2);
-		hbox.AddChild(titleLbl);
+		if (titleFont != null) nameLbl.AddThemeFontOverride("font", titleFont);
+		nameLbl.AddThemeFontSizeOverride("font_size", 14);
+		nameLbl.AddThemeColorOverride("font_color", unlocked ? accent.Lerp(Colors.White, 0.42f) : new Color(0.56f, 0.58f, 0.66f));
+		DungeonVisuals.ApplyPixelOutline(nameLbl, 2);
+		topRow.AddChild(nameLbl);
 
-		if (!string.IsNullOrEmpty(countTag))
+		// Level pips or SPECIAL tag
+		if (!isPassiveSpecial && maxLevel > 0)
 		{
-			var countPill = new PanelContainer
+			var pipsBox = new HBoxContainer
 			{
 				SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
-			countPill.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
-				new Color(accent.R * 0.25f, accent.G * 0.25f, accent.B * 0.25f, 0.94f),
-				new Color(accent.R, accent.G, accent.B, 0.75f),
-				1, 3, 5, 2));
-
-			var countLbl = new Label
+			pipsBox.AddThemeConstantOverride("separation", 2);
+			for (int i = 0; i < maxLevel; i++)
 			{
-				Text = countTag,
+				pipsBox.AddChild(new ColorRect
+				{
+					CustomMinimumSize = new Vector2(5, 5),
+					Color = i < level ? DungeonVisuals.Emerald : new Color(0.22f, 0.24f, 0.32f, 0.90f),
+					MouseFilter = Control.MouseFilterEnum.Ignore
+				});
+			}
+			topRow.AddChild(pipsBox);
+
+			var lvlLbl = new Label
+			{
+				Text = level > 0 ? $"LV {level}/{maxLevel}" : "LOCKED",
 				SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
 				VerticalAlignment = VerticalAlignment.Center,
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
-			if (titleFont != null) countLbl.AddThemeFontOverride("font", titleFont);
-			countLbl.AddThemeFontSizeOverride("font_size", 12);
-			countLbl.AddThemeColorOverride("font_color", Colors.White);
-			DungeonVisuals.ApplyPixelOutline(countLbl, 1);
-			countPill.AddChild(countLbl);
-			hbox.AddChild(countPill);
+			if (titleFont != null) lvlLbl.AddThemeFontOverride("font", titleFont);
+			lvlLbl.AddThemeFontSizeOverride("font_size", 11);
+			lvlLbl.AddThemeColorOverride("font_color", level > 0 ? DungeonVisuals.Emerald : new Color(0.76f, 0.42f, 0.44f));
+			DungeonVisuals.ApplyPixelOutline(lvlLbl, 1);
+			topRow.AddChild(lvlLbl);
+		}
+		else if (isPassiveSpecial)
+		{
+			var specLbl = new Label
+			{
+				Text = "SPECIAL",
+				SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (titleFont != null) specLbl.AddThemeFontOverride("font", titleFont);
+			specLbl.AddThemeFontSizeOverride("font_size", 11);
+			specLbl.AddThemeColorOverride("font_color", DungeonVisuals.BrassGold);
+			DungeonVisuals.ApplyPixelOutline(specLbl, 1);
+			topRow.AddChild(specLbl);
+		}
+
+		// Stats line
+		var statsLbl = new Label
+		{
+			Text = statsLine,
+			VerticalAlignment = VerticalAlignment.Center,
+			ClipText = true,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (bodyFont != null) statsLbl.AddThemeFontOverride("font", bodyFont);
+		statsLbl.AddThemeFontSizeOverride("font_size", 12);
+		statsLbl.AddThemeColorOverride("font_color", unlocked ? new Color(0.84f, 0.88f, 0.95f) : new Color(0.52f, 0.55f, 0.64f));
+		DungeonVisuals.ApplyPixelOutline(statsLbl, 1);
+		infoVBox.AddChild(statsLbl);
+
+		// Right-side live status pill (READY / CD / LOCKED)
+		var statusPill = new PanelContainer
+		{
+			CustomMinimumSize = new Vector2(48, 20),
+			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		var statusLbl = new Label
+		{
+			Text = unlocked ? "READY" : "LOCK",
+			HorizontalAlignment = HorizontalAlignment.Center,
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (titleFont != null) statusLbl.AddThemeFontOverride("font", titleFont);
+		statusLbl.AddThemeFontSizeOverride("font_size", 11);
+		DungeonVisuals.ApplyPixelOutline(statusLbl, 1);
+		statusPill.AddChild(statusLbl);
+		row.AddChild(statusPill);
+
+		_tabAbilityStatusRefs.Add(new TabAbilityStatusRef
+		{
+			SlotKind = slotKind,
+			Pill = statusPill,
+			Label = statusLbl
+		});
+
+		return card;
+	}
+
+	private static PanelContainer BuildTabWeaponCard(
+		int slotIndex,
+		WeaponData weapon,
+		bool isSelected,
+		float damageMultiplier,
+		float attackRateMultiplier,
+		Font titleFont,
+		Font bodyFont,
+		out StyleBoxFlat cardStyle,
+		out Color accent,
+		out Color normalBg,
+		out Color hoverBg)
+	{
+		bool hasWeapon = weapon != null;
+		accent = isSelected
+			? DungeonVisuals.BrassGold
+			: (hasWeapon ? new Color(0.56f, 0.72f, 0.92f) : new Color(0.32f, 0.35f, 0.44f));
+
+		normalBg = isSelected
+			? new Color(0.118f, 0.098f, 0.064f, 0.96f)
+			: new Color(0.056f, 0.062f, 0.100f, 0.94f);
+		hoverBg = isSelected
+			? new Color(0.175f, 0.145f, 0.095f, 0.99f)
+			: new Color(0.105f, 0.118f, 0.185f, 0.98f);
+
+		var card = new PanelContainer
+		{
+			CustomMinimumSize = new Vector2(0, 74),
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		cardStyle = DungeonVisuals.CreatePillStyle(
+			normalBg,
+			isSelected ? DungeonVisuals.BrassGold : new Color(accent.R, accent.G, accent.B, hasWeapon ? 0.65f : 0.45f),
+			isSelected ? 2 : 1, 4, 6, 4);
+		card.AddThemeStyleboxOverride("panel", cardStyle);
+
+		var vbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+		vbox.AddThemeConstantOverride("separation", 2);
+		card.AddChild(vbox);
+
+		// Top badge row: slot index + upgrades count
+		var topRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+		topRow.AddThemeConstantOverride("separation", 4);
+		vbox.AddChild(topRow);
+
+		var slotLbl = new Label
+		{
+			Text = $"[{slotIndex + 1}]",
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (titleFont != null) slotLbl.AddThemeFontOverride("font", titleFont);
+		slotLbl.AddThemeFontSizeOverride("font_size", 11);
+		slotLbl.AddThemeColorOverride("font_color", isSelected ? DungeonVisuals.BrassGold : new Color(0.62f, 0.66f, 0.76f));
+		DungeonVisuals.ApplyPixelOutline(slotLbl, 1);
+		topRow.AddChild(slotLbl);
+
+		int upgCount = weapon?.AppliedUpgrades?.Count ?? 0;
+		if (upgCount > 0)
+		{
+			var upgLbl = new Label
+			{
+				Text = $"+{upgCount}",
+				HorizontalAlignment = HorizontalAlignment.Right,
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (titleFont != null) upgLbl.AddThemeFontOverride("font", titleFont);
+			upgLbl.AddThemeFontSizeOverride("font_size", 11);
+			upgLbl.AddThemeColorOverride("font_color", DungeonVisuals.ArcaneCyan);
+			DungeonVisuals.ApplyPixelOutline(upgLbl, 1);
+			topRow.AddChild(upgLbl);
+		}
+
+		// Weapon texture or EMPTY
+		if (hasWeapon)
+		{
+			Texture2D wTex = WeaponShowcaseSlot.ExtractWeaponTextureStatic(weapon);
+			var texRect = new TextureRect
+			{
+				Texture = wTex,
+				TextureFilter = CanvasItem.TextureFilterEnum.Nearest,
+				CustomMinimumSize = new Vector2(0, 26),
+				ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+				StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			vbox.AddChild(texRect);
+
+			string displayName = weapon.WeaponName;
+			if (string.IsNullOrEmpty(displayName) || displayName == "Новое оружие")
+			{
+				string path = weapon.GetEffectiveResourcePath();
+				displayName = !string.IsNullOrEmpty(path) ? System.IO.Path.GetFileNameWithoutExtension(path) : "Weapon";
+			}
+
+			var nameLbl = new Label
+			{
+				Text = displayName,
+				HorizontalAlignment = HorizontalAlignment.Center,
+				VerticalAlignment = VerticalAlignment.Center,
+				ClipText = true,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (titleFont != null) nameLbl.AddThemeFontOverride("font", titleFont);
+			nameLbl.AddThemeFontSizeOverride("font_size", 12);
+			nameLbl.AddThemeColorOverride("font_color", isSelected ? DungeonVisuals.Parchment : new Color(0.84f, 0.88f, 0.94f));
+			DungeonVisuals.ApplyPixelOutline(nameLbl, 1);
+			vbox.AddChild(nameLbl);
+
+			float effDmg = weapon.Damage * damageMultiplier;
+			float effCd = Mathf.Max(0.03f, weapon.AttackCooldown / Mathf.Max(1.0f, attackRateMultiplier));
+			string statText = weapon.IsContinuousLaser
+				? $"DMG {effDmg:0}  BEAM"
+				: $"DMG {effDmg:0}  {(1.0f / effCd):0.0}/s";
+
+			var statLbl = new Label
+			{
+				Text = statText,
+				HorizontalAlignment = HorizontalAlignment.Center,
+				VerticalAlignment = VerticalAlignment.Center,
+				ClipText = true,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (bodyFont != null) statLbl.AddThemeFontOverride("font", bodyFont);
+			statLbl.AddThemeFontSizeOverride("font_size", 11);
+			statLbl.AddThemeColorOverride("font_color", new Color(0.95f, 0.78f, 0.42f));
+			DungeonVisuals.ApplyPixelOutline(statLbl, 1);
+			vbox.AddChild(statLbl);
+		}
+		else
+		{
+			var emptyLbl = new Label
+			{
+				Text = "EMPTY",
+				SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+				HorizontalAlignment = HorizontalAlignment.Center,
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (bodyFont != null) emptyLbl.AddThemeFontOverride("font", bodyFont);
+			emptyLbl.AddThemeFontSizeOverride("font_size", 12);
+			emptyLbl.AddThemeColorOverride("font_color", new Color(0.42f, 0.45f, 0.54f));
+			DungeonVisuals.ApplyPixelOutline(emptyLbl, 1);
+			vbox.AddChild(emptyLbl);
 		}
 
 		return card;
+	}
+
+	private static string BuildWeaponUpgradesTooltipSummary(WeaponData weapon)
+	{
+		if (weapon == null || weapon.AppliedUpgrades == null || weapon.AppliedUpgrades.Count == 0)
+		{
+			return "";
+		}
+
+		var counts = new System.Collections.Generic.Dictionary<string, int>(StringComparer.Ordinal);
+		var order = new System.Collections.Generic.List<string>();
+		foreach (string upg in weapon.AppliedUpgrades)
+		{
+			if (string.IsNullOrEmpty(upg)) continue;
+			if (!counts.ContainsKey(upg))
+			{
+				counts[upg] = 0;
+				order.Add(upg);
+			}
+			counts[upg]++;
+		}
+
+		if (order.Count == 0) return "";
+		var parts = new System.Collections.Generic.List<string>(order.Count);
+		foreach (string upg in order)
+		{
+			string label = GameLogic.FormatSingleWeaponUpgradeShortName(upg);
+			int c = counts[upg];
+			parts.Add(c > 1 ? $"{label} x{c}" : label);
+		}
+		return "\nUpgrades: " + string.Join(", ", parts);
 	}
 
 	private static Font CreateReadableFont(Font baseFont, float embolden, int spacingTop = 0, int spacingBottom = 0)
@@ -1637,22 +2195,24 @@ public partial class HUD : CanvasLayer
 	{
 		if (!IsInstanceValid(_relicsContainer)) return;
 		_tabCardEntries.Clear();
+		_tabAbilityStatusRefs.Clear();
 		_lastHoveredTabCard = null;
 		if (IsInstanceValid(_tabTooltipPanel)) _tabTooltipPanel.Visible = false;
 
-		foreach (Node child in _relicsContainer.GetChildren())
+		static void ClearChildren(Node container)
 		{
-			_relicsContainer.RemoveChild(child);
-			child.QueueFree();
-		}
-		if (IsInstanceValid(_upgradesContainer))
-		{
-			foreach (Node child in _upgradesContainer.GetChildren())
+			if (container == null || !GodotObject.IsInstanceValid(container)) return;
+			foreach (Node child in container.GetChildren())
 			{
-				_upgradesContainer.RemoveChild(child);
+				container.RemoveChild(child);
 				child.QueueFree();
 			}
 		}
+
+		ClearChildren(_relicsContainer);
+		ClearChildren(_upgradesContainer);
+		ClearChildren(_tabAbilitiesList);
+		ClearChildren(_tabWeaponsRow);
 
 		if (!IsInstanceValid(_player) || _player.IsQueuedForDeletion())
 		{
@@ -1660,12 +2220,199 @@ public partial class HUD : CanvasLayer
 		}
 
 		var font = GameResourceCache.GetSilverFont();
-		var titleFont = CreateReadableFont(font, 0.20f);
+		_cachedRelicTitleFont ??= CreateReadableFont(font, 0.20f);
+		var titleFont = _cachedRelicTitleFont;
 		int relicEntries = 0;
 		int upgradeEntries = 0;
 
 		if (IsInstanceValid(_player))
 		{
+			// 1. Abilities cards (Left Column)
+			if (IsInstanceValid(_tabAbilitiesList))
+			{
+				// Ability 1 [Q]
+				string key1 = SettingsManager.GetActionKeyLabel("ability_1", "Q");
+				int lvl1 = _player.Ability1Level;
+				int calcLvl1 = Mathf.Max(1, lvl1);
+				float dmg1 = (_player.FireballBaseDamage + (calcLvl1 - 1) * _player.FireballDamagePerLevel) * _player.WeaponDamageMultiplier * _player.Ability1DamageMultiplier;
+				float rad1 = 45.0f * Mathf.Clamp(_player.Ability1RadiusMultiplier, 1.0f, 2.5f);
+				float cd1 = _player.GetAbility1CooldownMax();
+				float mp1 = _player.CharacterAbilities?.Ability1ManaCost ?? 20.0f;
+				string name1 = (_player.CharacterAbilities?.Ability1Name ?? "Fireball").ToUpperInvariant();
+				Texture2D icon1 = ResourceLoader.Exists("res://assets/ui/shop_icons/ability_q.png")
+					? GD.Load<Texture2D>("res://assets/ui/shop_icons/ability_q.png")
+					: null;
+				Color accent1 = new Color(1.0f, 0.52f, 0.22f);
+
+				var card1 = BuildTabAbilityCard(
+					1, icon1, key1, name1, lvl1, GameLogic.MaxAbilityLevel, false,
+					$"DMG {dmg1:0} AOE  •  R {rad1:0}px  •  MP {mp1:0}  •  CD {cd1:0.#}s",
+					accent1, titleFont, font,
+					out StyleBoxFlat style1, out Color norm1, out Color hov1);
+				_tabAbilitiesList.AddChild(card1);
+				string desc1 = $"Launches an explosive fireball dealing {dmg1:0} AoE damage in a {rad1:0}px radius.\nMana: {mp1:0}   Cooldown: {cd1:0.#}s"
+					+ (lvl1 <= 0
+						? (_player.SkillPoints > 0 ? "\nClick [▲] above HUD slot to unlock." : "\nEarn a Skill Point to unlock.")
+						: (lvl1 < GameLogic.MaxAbilityLevel ? $"\nNext level: +{(int)(_player.FireballDamagePerLevel * _player.WeaponDamageMultiplier * _player.Ability1DamageMultiplier)} DMG" : "\nMax level reached."));
+				_tabCardEntries.Add(new TabCardEntry
+				{
+					Card = card1,
+					CardStyle = style1,
+					ClipAncestor = _tabLeftScroll,
+					Title = $"[{key1}] {name1}",
+					TooltipTag = lvl1 <= 0 ? "LOCKED" : $"LV {lvl1}/{GameLogic.MaxAbilityLevel}",
+					Description = desc1,
+					Accent = accent1,
+					NormalBg = norm1,
+					HoverBg = hov1
+				});
+
+				// Ability 2 [V]
+				string key2 = SettingsManager.GetActionKeyLabel("ability_2", "V");
+				int lvl2 = _player.Ability2Level;
+				int calcLvl2 = Mathf.Max(1, lvl2);
+				int pasRes = 5 + (calcLvl2 - 1) * 5;
+				float dur2 = 2.5f + (calcLvl2 - 1) * 0.7f;
+				float pulse2 = (4.0f + calcLvl2 * 3.0f) * _player.WeaponDamageMultiplier * _player.Ability2DamageMultiplier;
+				bool hasFrostAegis = _player.HasRelic(GameLogic.RelicFrostAegis);
+				float rad2 = 52.0f * Mathf.Clamp(_player.Ability2RadiusMultiplier, 1.0f, 2.5f) * (hasFrostAegis ? 1.25f : 1.0f);
+				float cd2 = _player.GetAbility2CooldownMax();
+				float mp2 = _player.CharacterAbilities?.Ability2ManaCost ?? 15.0f;
+				string name2 = (_player.CharacterAbilities?.Ability2Name ?? "Arcane Shield").ToUpperInvariant();
+				Texture2D icon2 = ResourceLoader.Exists("res://assets/ui/shop_icons/ability_v.png")
+					? GD.Load<Texture2D>("res://assets/ui/shop_icons/ability_v.png")
+					: null;
+				Color accent2 = DungeonVisuals.ArcaneCyan;
+
+				var card2 = BuildTabAbilityCard(
+					2, icon2, key2, name2, lvl2, GameLogic.MaxAbilityLevel, false,
+					$"DEF -{pasRes}%  •  SHD {dur2:0.0}s  •  PULSE {pulse2:0}  •  CD {cd2:0.#}s",
+					accent2, titleFont, font,
+					out StyleBoxFlat style2, out Color norm2, out Color hov2);
+				_tabAbilitiesList.AddChild(card2);
+				string desc2 = $"Passive: -{pasRes}% incoming damage.\nActive: Dash forward with a {dur2:0.0}s barrier (-60% DMG & knockback immunity) and release a {pulse2:0} DMG pulse (R: {rad2:0}px)."
+					+ (hasFrostAegis ? "\nFrost Aegis: Pulse stuns (0.9s) and slows (3s) enemies." : "")
+					+ $"\nMana: {mp2:0}   Cooldown: {cd2:0.#}s"
+					+ (lvl2 <= 0
+						? (_player.SkillPoints > 0 ? "\nClick [▲] above HUD slot to unlock." : "\nEarn a Skill Point to unlock.")
+						: (lvl2 < GameLogic.MaxAbilityLevel ? "\nNext level: +5% Passive DEF, +0.7s Shield" : "\nMax level reached."));
+				_tabCardEntries.Add(new TabCardEntry
+				{
+					Card = card2,
+					CardStyle = style2,
+					ClipAncestor = _tabLeftScroll,
+					Title = $"[{key2}] {name2}",
+					TooltipTag = lvl2 <= 0 ? "LOCKED" : $"LV {lvl2}/{GameLogic.MaxAbilityLevel}",
+					Description = desc2,
+					Accent = accent2,
+					NormalBg = norm2,
+					HoverBg = hov2
+				});
+
+				// Berserker RMB Special
+				if (_player.CharacterAbilities is BerserkerAbilitySet)
+				{
+					WeaponData activeW = _player.ActiveWeaponData;
+					WeaponData meleeW = (activeW != null && !activeW.IsRanged) ? activeW : null;
+					if (meleeW == null)
+					{
+						foreach (var slot in _player.WeaponSlots)
+						{
+							if (slot?.CurrentWeapon != null && !slot.CurrentWeapon.IsRanged)
+							{
+								meleeW = slot.CurrentWeapon;
+								break;
+							}
+						}
+					}
+
+					Texture2D rmbIcon = meleeW != null
+						? WeaponShowcaseSlot.ExtractWeaponTextureStatic(meleeW)
+						: (ResourceLoader.Exists("res://assets/ui/shop_icons/cleave_edge.png")
+							? GD.Load<Texture2D>("res://assets/ui/shop_icons/cleave_edge.png")
+							: null);
+					float throwDmg = meleeW != null ? meleeW.Damage * _player.WeaponDamageMultiplier : 0.0f;
+					string rmbStats = meleeW != null
+						? $"HOLD RMB (MELEE)  •  DMG {throwDmg:0}  •  0 MP"
+						: "EQUIP MELEE WEAPON  •  HOLD RMB TO THROW";
+					Color rmbAccent = DungeonVisuals.BrassGold;
+
+					var card3 = BuildTabAbilityCard(
+						3, rmbIcon, "RMB", "BOOMERANG THROW", 1, 0, true,
+						rmbStats,
+						rmbAccent, titleFont, font,
+						out StyleBoxFlat style3, out Color norm3, out Color hov3);
+					_tabAbilitiesList.AddChild(card3);
+					_tabCardEntries.Add(new TabCardEntry
+					{
+						Card = card3,
+						CardStyle = style3,
+						ClipAncestor = _tabLeftScroll,
+						Title = "[RMB] BOOMERANG THROW",
+						TooltipTag = "BERSERKER",
+						Description = "Hold Right Mouse Button with any melee weapon to charge and hurl it along a returning boomerang arc.\nLonger charge increases throw distance and speed.",
+						Accent = rmbAccent,
+						NormalBg = norm3,
+						HoverBg = hov3
+					});
+				}
+			}
+
+			// 2. Arsenal / Weapons Row (Left Column)
+			if (IsInstanceValid(_tabWeaponsRow))
+			{
+				float rateMult = Mathf.Max(1.0f, _player.GetMadnessAttackRateMultiplier());
+				bool hasPrism = _player.HasRelic(GameLogic.RelicPrismLens);
+				for (int i = 0; i < 3; i++)
+				{
+					AttackController slotCtrl = i < _player.WeaponSlots.Count ? _player.WeaponSlots[i] : null;
+					WeaponData w = slotCtrl?.CurrentWeapon;
+					bool isSelected = _player.CurrentSlotIndex == i;
+
+					var wCard = BuildTabWeaponCard(
+						i, w, isSelected, _player.WeaponDamageMultiplier, rateMult,
+						titleFont, font,
+						out StyleBoxFlat wStyle, out Color wAccent, out Color wNorm, out Color wHov);
+					_tabWeaponsRow.AddChild(wCard);
+
+					if (w != null)
+					{
+						string wName = w.WeaponName;
+						if (string.IsNullOrEmpty(wName) || wName == "Новое оружие")
+						{
+							string p = w.GetEffectiveResourcePath();
+							wName = !string.IsNullOrEmpty(p) ? System.IO.Path.GetFileNameWithoutExtension(p) : "Weapon";
+						}
+						string kindTag = w.IsContinuousLaser ? "LASER" : (w.IsRanged ? "RANGED" : "MELEE");
+						float effDmg = w.Damage * _player.WeaponDamageMultiplier;
+						float effCd = Mathf.Max(0.03f, w.AttackCooldown / rateMult);
+						string extraLine = w.IsContinuousLaser
+							? $"Mana: {w.ManaCost:0.#}/s   Splash: {(w.SplashRadius > 0 ? w.SplashRadius : 28f) * (hasPrism ? 1.35f : 1.0f):0}px" + (hasPrism ? " (Bounce)" : "")
+							: (w.UsesAmmo
+								? $"Ammo: {slotCtrl.CurrentAmmo}/{w.MaxAmmo}   Reload: {w.ReloadTime:0.##}s"
+								: (w.ManaCost > 0.01f ? $"Mana: {w.ManaCost:0.#}   Knockback: {w.KnockbackForce:0.#}" : $"Knockback: {w.KnockbackForce:0.#}"));
+						string bulletsLine = (w.IsRanged && !w.IsContinuousLaser && (w.BulletCount > 1 || w.IsPiercing))
+							? $"\nProjectiles: {w.BulletCount}" + (w.IsPiercing ? " (Piercing)" : "")
+							: "";
+						string upgLine = BuildWeaponUpgradesTooltipSummary(w);
+
+						_tabCardEntries.Add(new TabCardEntry
+						{
+							Card = wCard,
+							CardStyle = wStyle,
+							ClipAncestor = _tabLeftScroll,
+							Title = wName,
+							TooltipTag = isSelected ? $"ACTIVE • {kindTag}" : $"SLOT {i + 1} • {kindTag}",
+							Description = $"Damage: {effDmg:0.#}   Rate: {(1.0f / effCd):0.0}/s (CD {effCd:0.##}s)\n{extraLine}{bulletsLine}{upgLine}",
+							Accent = wAccent,
+							NormalBg = wNorm,
+							HoverBg = wHov
+						});
+					}
+				}
+			}
+
+			// 3. Relics Grid (Right Column)
 			var owned = _player.GetRelicIdsList();
 			if (owned != null)
 			{
@@ -1680,27 +2427,33 @@ public partial class HUD : CanvasLayer
 						(def.AccentHex & 0xFF) / 255.0f,
 						1.0f);
 
-					var card = CreateStyledRelicEntryCard(
+					var tile = CreateTabIconTile(
 						GetRelicBetterIcon(id),
-						def.Name,
 						"",
+						false,
 						accent,
 						titleFont,
-						out StyleBoxFlat cardStyle);
-					_relicsContainer.AddChild(card);
+						out StyleBoxFlat tileStyle,
+						out Color normBg,
+						out Color hovBg);
+					_relicsContainer.AddChild(tile);
 					_tabCardEntries.Add(new TabCardEntry
 					{
-						Card = card,
-						CardStyle = cardStyle,
+						Card = tile,
+						CardStyle = tileStyle,
+						ClipAncestor = _tabRightScroll,
 						Title = def.Name,
 						TooltipTag = def.ShortTag,
 						Description = def.Description,
-						Accent = accent
+						Accent = accent,
+						NormalBg = normBg,
+						HoverBg = hovBg
 					});
 					relicEntries++;
 				}
 			}
 
+			// 4. Shop Upgrades Grid (Right Column)
 			var targetUpgradesContainer = IsInstanceValid(_upgradesContainer) ? _upgradesContainer : _relicsContainer;
 			foreach (var item in ShopArtefactVisuals)
 			{
@@ -1717,75 +2470,282 @@ public partial class HUD : CanvasLayer
 					? GD.Load<Texture2D>(item.IconPath)
 					: DungeonVisuals.GetRelicIconTexture(item.Id);
 
-				string countTag = count > 1 ? $"x{count}" : "";
+				string countTag = $"x{count}";
 				string tooltipTag = count > 1 ? $"{item.Tag} x{count}" : item.Tag;
-				var card = CreateStyledRelicEntryCard(
+				string stackedTotal = GameLogic.FormatStackedShopBonusSummary(item.Id, count);
+				string fullDesc = count > 1 && !string.IsNullOrEmpty(stackedTotal)
+					? $"{item.ShortDesc}\n{stackedTotal}"
+					: item.ShortDesc;
+
+				var tile = CreateTabIconTile(
 					iconTex,
-					item.Name,
 					countTag,
+					count > 1,
 					accent,
 					titleFont,
-					out StyleBoxFlat cardStyle);
-				targetUpgradesContainer.AddChild(card);
+					out StyleBoxFlat tileStyle,
+					out Color normBg,
+					out Color hovBg);
+				targetUpgradesContainer.AddChild(tile);
 				_tabCardEntries.Add(new TabCardEntry
 				{
-					Card = card,
-					CardStyle = cardStyle,
+					Card = tile,
+					CardStyle = tileStyle,
+					ClipAncestor = _tabRightScroll,
 					Title = item.Name,
 					TooltipTag = tooltipTag,
-					Description = item.ShortDesc,
-					Accent = accent
+					Description = fullDesc,
+					Accent = accent,
+					NormalBg = normBg,
+					HoverBg = hovBg
 				});
 				upgradeEntries++;
 			}
 		}
 
-		if (_relicsContainer is GridContainer relicsGrid)
+		if (IsInstanceValid(_tabRelicsHeaderLabel))
 		{
-			relicsGrid.Columns = relicEntries >= 2 ? 2 : 1;
+			_tabRelicsHeaderLabel.Text = relicEntries > 0 ? $"RELICS ({relicEntries})" : "RELICS";
 		}
-		if (_upgradesContainer is GridContainer upgradesGrid)
+		if (IsInstanceValid(_tabUpgradesHeaderLabel))
 		{
-			upgradesGrid.Columns = upgradeEntries >= 2 ? 2 : 1;
+			_tabUpgradesHeaderLabel.Text = upgradeEntries > 0 ? $"ALTAR UPGRADES ({upgradeEntries})" : "ALTAR UPGRADES";
 		}
-
-		bool hasRelics = relicEntries > 0;
-		bool hasUpgrades = upgradeEntries > 0;
-		bool hasAny = hasRelics || hasUpgrades;
 		if (IsInstanceValid(_relicsEmptyLabel))
 		{
-			_relicsEmptyLabel.Visible = !hasAny;
+			_relicsEmptyLabel.Visible = relicEntries == 0;
 		}
-		if (IsInstanceValid(_tabRelicsSection))
+		if (IsInstanceValid(_upgradesEmptyLabel))
 		{
-			_tabRelicsSection.Visible = hasRelics;
+			_upgradesEmptyLabel.Visible = upgradeEntries == 0;
 		}
-		if (IsInstanceValid(_tabSectionsDivider))
-		{
-			_tabSectionsDivider.Visible = hasRelics && hasUpgrades;
-		}
-		if (IsInstanceValid(_tabUpgradesSection))
-		{
-			_tabUpgradesSection.Visible = hasUpgrades;
-		}
-		_relicsContainer.Visible = hasRelics;
+		_relicsContainer.Visible = relicEntries > 0;
 		if (IsInstanceValid(_upgradesContainer))
 		{
-			_upgradesContainer.Visible = hasUpgrades;
+			_upgradesContainer.Visible = upgradeEntries > 0;
 		}
+
+		_lastTabSlotIndex = IsInstanceValid(_player) ? _player.CurrentSlotIndex : -1;
+		RefreshTabDynamicHeaderAndStats();
 		UpdateTabOverlayAnchor();
+	}
+
+	private void RefreshTabDynamicHeaderAndStats()
+	{
+		if (!IsInstanceValid(_player) || _player.IsQueuedForDeletion()) return;
+
+		if (_isTabOpen && _lastTabSlotIndex != _player.CurrentSlotIndex)
+		{
+			_lastTabSlotIndex = _player.CurrentSlotIndex;
+			UpdateRelicsUI();
+			return;
+		}
+		_lastTabSlotIndex = _player.CurrentSlotIndex;
+
+		var level = GetLevelCached();
+		int floor = level != null ? level.CurrentLevelIndex : 1;
+		GameLogic.FloorEventType evt = level != null ? level.CurrentFloorEvent : GameLogic.FloorEventType.None;
+
+		// Header
+		if (IsInstanceValid(_tabHeroLabel))
+		{
+			string heroClass = (_player.Config?.CharacterName ?? "Hero").ToUpperInvariant();
+			bool isCoop = NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession;
+			string rawName = _player.PlayerDisplayName ?? "";
+			string dispName = rawName.Length > 16 ? rawName.Substring(0, 15) + "…" : rawName;
+			_tabHeroLabel.Text = isCoop && !string.IsNullOrEmpty(dispName)
+				? $"{heroClass}  •  {dispName.ToUpperInvariant()}"
+				: heroClass;
+		}
+
+		if (IsInstanceValid(_tabSpPill) && IsInstanceValid(_tabSpLabel))
+		{
+			bool hasSp = _player.SkillPoints > 0;
+			_tabSpPill.Visible = hasSp;
+			if (hasSp)
+			{
+				_tabSpLabel.Text = $"{_player.SkillPoints} SP";
+			}
+		}
+
+		if (IsInstanceValid(_tabRunInfoLabel))
+		{
+			int totalSeconds = (int)Math.Floor(_time);
+			string timeStr = $"{totalSeconds / 60:D2}:{totalSeconds % 60:D2}";
+			_tabRunInfoLabel.Text = $"FLOOR {floor}   •   {timeStr}";
+		}
+
+		if (IsInstanceValid(_tabEventPill) && IsInstanceValid(_tabEventLabel))
+		{
+			bool hasEvt = evt != GameLogic.FloorEventType.None;
+			_tabEventPill.Visible = hasEvt;
+			if (hasEvt)
+			{
+				_tabEventLabel.Text = GameLogic.GetFloorEventTitle(evt);
+				Color evtCol = evt switch
+				{
+					GameLogic.FloorEventType.PitchBlack => new Color(1.0f, 0.84f, 0.30f),
+					GameLogic.FloorEventType.ImpFrenzy => new Color(1.0f, 0.42f, 0.30f),
+					GameLogic.FloorEventType.SpikeChamber => new Color(1.0f, 0.30f, 0.24f),
+					_ => DungeonVisuals.ArcaneCyan
+				};
+				_tabEventLabel.AddThemeColorOverride("font_color", evtCol);
+			}
+		}
+
+		if (IsInstanceValid(_tabGoldLabel))
+		{
+			_tabGoldLabel.Text = _player.CoinCount.ToString();
+		}
+
+		// Live Ability Cooldown / Status pills
+		foreach (var status in _tabAbilityStatusRefs)
+		{
+			if (!IsInstanceValid(status.Pill) || !IsInstanceValid(status.Label)) continue;
+
+			string txt;
+			Color borderCol;
+			Color bgCol;
+			Color txtCol;
+
+			if (status.SlotKind == 1)
+			{
+				if (_player.Ability1Level <= 0)
+				{
+					txt = "LOCK";
+					bgCol = new Color(0.08f, 0.05f, 0.06f, 0.90f);
+					borderCol = new Color(0.45f, 0.26f, 0.28f, 0.78f);
+					txtCol = new Color(0.75f, 0.46f, 0.48f);
+				}
+				else if (_player.FireballCooldownTimer > 0.05f)
+				{
+					txt = $"{_player.FireballCooldownTimer:0.0}s";
+					bgCol = new Color(0.14f, 0.09f, 0.03f, 0.92f);
+					borderCol = new Color(0.88f, 0.62f, 0.22f, 0.85f);
+					txtCol = new Color(1.0f, 0.85f, 0.44f);
+				}
+				else
+				{
+					txt = "READY";
+					bgCol = new Color(0.04f, 0.12f, 0.07f, 0.92f);
+					borderCol = new Color(0.28f, 0.84f, 0.48f, 0.85f);
+					txtCol = DungeonVisuals.Emerald;
+				}
+			}
+			else if (status.SlotKind == 2)
+			{
+				if (_player.Ability2Level <= 0)
+				{
+					txt = "LOCK";
+					bgCol = new Color(0.08f, 0.05f, 0.06f, 0.90f);
+					borderCol = new Color(0.45f, 0.26f, 0.28f, 0.78f);
+					txtCol = new Color(0.75f, 0.46f, 0.48f);
+				}
+				else if (_player.IsShieldActive)
+				{
+					txt = $"{_player.ActiveShieldTimer:0.0}s";
+					bgCol = new Color(0.04f, 0.14f, 0.18f, 0.94f);
+					borderCol = DungeonVisuals.ArcaneCyan;
+					txtCol = new Color(0.72f, 0.96f, 1.0f);
+				}
+				else if (_player.ShieldCooldownTimer > 0.05f)
+				{
+					txt = $"{_player.ShieldCooldownTimer:0.0}s";
+					bgCol = new Color(0.14f, 0.09f, 0.03f, 0.92f);
+					borderCol = new Color(0.88f, 0.62f, 0.22f, 0.85f);
+					txtCol = new Color(1.0f, 0.85f, 0.44f);
+				}
+				else
+				{
+					txt = "READY";
+					bgCol = new Color(0.04f, 0.12f, 0.07f, 0.92f);
+					borderCol = new Color(0.28f, 0.84f, 0.48f, 0.85f);
+					txtCol = DungeonVisuals.Emerald;
+				}
+			}
+			else
+			{
+				bool hasMeleeEquipped = _player.ActiveWeaponData != null && !_player.ActiveWeaponData.IsRanged;
+				txt = hasMeleeEquipped ? "READY" : "MELEE";
+				bgCol = hasMeleeEquipped ? new Color(0.12f, 0.10f, 0.03f, 0.92f) : new Color(0.07f, 0.07f, 0.10f, 0.88f);
+				borderCol = hasMeleeEquipped ? DungeonVisuals.BrassGold : new Color(0.38f, 0.40f, 0.48f, 0.72f);
+				txtCol = hasMeleeEquipped ? DungeonVisuals.BrassGold : new Color(0.62f, 0.65f, 0.74f);
+			}
+
+			status.Label.Text = txt;
+			status.Label.AddThemeColorOverride("font_color", txtCol);
+			status.Pill.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(bgCol, borderCol, 1, 3, 4, 1));
+		}
+
+		// Character Stats grid
+		int dispHp = _player.CurrentHealth > 0.0f ? Mathf.Max(1, Mathf.CeilToInt(_player.CurrentHealth)) : 0;
+		int dispMaxHp = Mathf.Max(1, Mathf.CeilToInt(_player.MaxHealthEffective));
+		if (IsInstanceValid(_tabStatHpVal)) _tabStatHpVal.Text = $"{dispHp}/{dispMaxHp}";
+		if (IsInstanceValid(_tabStatMpVal)) _tabStatMpVal.Text = $"{(int)_player.CurrentMana}/{(int)_player.MaxManaEffective}";
+
+		WeaponData weapon = _player.ActiveWeaponData;
+		int multPct = Mathf.RoundToInt(_player.WeaponDamageMultiplier * 100.0f);
+		float rateMult = Mathf.Max(1.0f, _player.GetMadnessAttackRateMultiplier());
+		bool isBlade = weapon != null && !weapon.IsRanged && !weapon.IsContinuousLaser;
+		int critPct = Mathf.RoundToInt(_player.GetCritChance(isBlade) * 100.0f);
+
+		if (IsInstanceValid(_tabStatDmgVal))
+		{
+			_tabStatDmgVal.Text = weapon != null
+				? $"{Mathf.RoundToInt(weapon.Damage * _player.WeaponDamageMultiplier)} ({multPct}%)"
+				: $"{multPct}%";
+		}
+		if (IsInstanceValid(_tabStatRofVal))
+		{
+			if (weapon != null)
+			{
+				float effCd = Mathf.Max(0.03f, weapon.AttackCooldown / rateMult);
+				_tabStatRofVal.Text = $"{(1.0f / effCd):0.0}/s";
+			}
+			else
+			{
+				_tabStatRofVal.Text = $"{rateMult:0.00}x";
+			}
+		}
+		if (IsInstanceValid(_tabStatCritVal)) _tabStatCritVal.Text = $"{critPct}%";
+		if (IsInstanceValid(_tabStatSpdVal)) _tabStatSpdVal.Text = $"{Mathf.RoundToInt(_player.WalkSpeedEffective)}";
+		if (IsInstanceValid(_tabStatHprVal)) _tabStatHprVal.Text = $"+{_player.HealthRegenEffective:0.##}/s";
+		if (IsInstanceValid(_tabStatMprVal)) _tabStatMprVal.Text = $"+{_player.ManaRegenEffective:0.#}/s";
+
+		float meleeRes = _player.Config != null ? _player.Config.MeleeResistance : 0.0f;
+		float rangedRes = _player.Config != null ? _player.Config.RangedResistance : 0.0f;
+		float effectRes = _player.Config != null ? _player.Config.EffectResistance : 0.0f;
+		if (IsInstanceValid(_tabStatMeleeResVal)) _tabStatMeleeResVal.Text = $"{Mathf.RoundToInt(meleeRes * 100.0f)}%";
+		if (IsInstanceValid(_tabStatRangedResVal)) _tabStatRangedResVal.Text = $"{Mathf.RoundToInt(rangedRes * 100.0f)}%";
+		if (IsInstanceValid(_tabStatEffectResVal)) _tabStatEffectResVal.Text = $"{Mathf.RoundToInt(effectRes * 100.0f)}%";
+
+		bool madUnlocked = _player.IsMadnessUnlocked();
+		if (IsInstanceValid(_tabStatMadCell))
+		{
+			_tabStatMadCell.Visible = madUnlocked;
+			if (madUnlocked && IsInstanceValid(_tabStatMadVal))
+			{
+				_tabStatMadVal.Text = $"{(int)_player.Madness}%";
+			}
+		}
 	}
 
 	private void UpdateTabOverlayAnchor()
 	{
 		if (!IsInstanceValid(_tabOverlay)) return;
-		bool bossVis = IsInstanceValid(_bossBarContainer) && _bossBarContainer.Visible;
-		bool eventVis = IsInstanceValid(_eventBadgePanel) && _eventBadgePanel.Visible;
-		float topOffset = bossVis ? 78.0f : (eventVis ? 64.0f : 42.0f);
-		if (Mathf.Abs(_tabOverlay.OffsetTop - topOffset) > 0.5f)
+		Vector2 viewSize = GetViewport()?.GetVisibleRect().Size ?? new Vector2(960, 540);
+		float w = Mathf.Min(764.0f, Mathf.Max(520.0f, viewSize.X - 36.0f));
+		float h = Mathf.Min(420.0f, Mathf.Max(300.0f, viewSize.Y - 40.0f));
+		float halfW = Mathf.Floor(w * 0.5f);
+		float halfH = Mathf.Floor(h * 0.5f);
+
+		if (Mathf.Abs(_tabOverlay.OffsetLeft - (-halfW)) > 0.5f ||
+			Mathf.Abs(_tabOverlay.OffsetTop - (-halfH)) > 0.5f)
 		{
-			_tabOverlay.OffsetTop = topOffset;
-			_tabOverlay.OffsetBottom = topOffset;
+			_tabOverlay.OffsetLeft = -halfW;
+			_tabOverlay.OffsetRight = halfW;
+			_tabOverlay.OffsetTop = -halfH;
+			_tabOverlay.OffsetBottom = halfH;
 		}
 	}
 
@@ -1861,7 +2821,7 @@ public partial class HUD : CanvasLayer
 
 		_tabTooltipDescLabel = new Label
 		{
-			CustomMinimumSize = new Vector2(194, 0),
+			CustomMinimumSize = new Vector2(224, 0),
 			AutowrapMode = TextServer.AutowrapMode.WordSmart,
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
@@ -1881,9 +2841,9 @@ public partial class HUD : CanvasLayer
 			if (entry.Card == targetCard && entry.CardStyle != null)
 			{
 				Color a = entry.Accent;
-				entry.CardStyle.BgColor = isHovered
-					? new Color(0.11f, 0.125f, 0.20f, 0.98f)
-					: new Color(0.068f, 0.075f, 0.118f, 0.94f);
+				Color normBg = entry.NormalBg.A > 0.01f ? entry.NormalBg : new Color(0.068f, 0.075f, 0.118f, 0.94f);
+				Color hovBg = entry.HoverBg.A > 0.01f ? entry.HoverBg : new Color(0.11f, 0.125f, 0.20f, 0.98f);
+				entry.CardStyle.BgColor = isHovered ? hovBg : normBg;
 				entry.CardStyle.BorderColor = isHovered
 					? a.Lerp(Colors.White, 0.45f)
 					: new Color(a.R, a.G, a.B, 0.72f);
@@ -1892,7 +2852,7 @@ public partial class HUD : CanvasLayer
 		}
 	}
 
-	private void UpdateTabHoverTooltip()
+	private void UpdateTabHoverTooltip(float delta)
 	{
 		if (!IsInstanceValid(_tabTooltipPanel)) return;
 
@@ -1918,6 +2878,11 @@ public partial class HUD : CanvasLayer
 		{
 			if (IsInstanceValid(entry.Card) && entry.Card.Visible && entry.Card.GetGlobalRect().HasPoint(mouseScreenPos))
 			{
+				if (entry.ClipAncestor != null && IsInstanceValid(entry.ClipAncestor) &&
+					!entry.ClipAncestor.GetGlobalRect().HasPoint(mouseScreenPos))
+				{
+					continue;
+				}
 				hovered = entry;
 				break;
 			}
@@ -1991,7 +2956,8 @@ public partial class HUD : CanvasLayer
 			_tabTooltipPanel.ResetSize();
 		}
 
-		_tabTooltipScale = Mathf.Lerp(_tabTooltipScale, 1.0f, 0.30f);
+		float smooth = 1.0f - Mathf.Exp(-18.0f * Mathf.Max(0.0f, delta));
+		_tabTooltipScale = Mathf.Lerp(_tabTooltipScale, 1.0f, smooth);
 
 		Vector2 cardSize = _tabTooltipPanel.GetCombinedMinimumSize();
 		_tabTooltipPanel.Size = cardSize;
@@ -2035,14 +3001,19 @@ public partial class HUD : CanvasLayer
 	{
 		if (!IsInstanceValid(_statusContainer) || !IsInstanceValid(_player)) return;
 		var mgr = _player.StatusManager;
+		static int CeilSec(float secs) => Mathf.Max(1, Mathf.CeilToInt(secs));
+
 		var sb = new System.Text.StringBuilder();
-		if (_player.IsShieldActive) sb.Append($"SH:{_player.ActiveShieldTimer:0};");
+		if (_player.IsShieldActive) sb.Append($"SH:{CeilSec(_player.ActiveShieldTimer)};");
 		if (mgr != null)
 		{
-			if (mgr.HasEffect(StatusEffectType.Burn)) sb.Append($"BN:{mgr.GetEffectValue(StatusEffectType.Burn):0};");
-			if (mgr.HasEffect(StatusEffectType.Poison)) sb.Append($"PS:{mgr.GetEffectValue(StatusEffectType.Poison):0};");
-			if (mgr.HasEffect(StatusEffectType.Bleed)) sb.Append($"BL:{mgr.GetEffectValue(StatusEffectType.Bleed):0};");
-			if (mgr.HasEffect(StatusEffectType.Slow)) sb.Append($"SL:{mgr.GetEffectValue(StatusEffectType.Slow):0};");
+			if (mgr.HasEffect(StatusEffectType.Stun)) sb.Append($"ST:{CeilSec(mgr.GetEffectValue(StatusEffectType.Stun))};");
+			if (mgr.HasEffect(StatusEffectType.Root)) sb.Append($"RT:{CeilSec(mgr.GetEffectValue(StatusEffectType.Root))};");
+			if (mgr.HasEffect(StatusEffectType.Disarm)) sb.Append($"DS:{CeilSec(mgr.GetEffectValue(StatusEffectType.Disarm))};");
+			if (mgr.HasEffect(StatusEffectType.Burn)) sb.Append($"BN:{CeilSec(mgr.GetEffectValue(StatusEffectType.Burn))};");
+			if (mgr.HasEffect(StatusEffectType.Poison)) sb.Append($"PS:{CeilSec(mgr.GetEffectValue(StatusEffectType.Poison))};");
+			if (mgr.HasEffect(StatusEffectType.Bleed)) sb.Append($"BL:{CeilSec(mgr.GetEffectValue(StatusEffectType.Bleed))};");
+			if (mgr.HasEffect(StatusEffectType.Slow)) sb.Append($"SL:{CeilSec(mgr.GetEffectValue(StatusEffectType.Slow))};");
 		}
 		string key = sb.ToString();
 		if (key == _lastStatusKey) return;
@@ -2070,13 +3041,16 @@ public partial class HUD : CanvasLayer
 			_statusContainer.AddChild(p);
 		}
 
-		if (_player.IsShieldActive) AddPill($"SHIELD {_player.ActiveShieldTimer:0}s", new Color(0.32f, 0.90f, 1.0f));
+		if (_player.IsShieldActive) AddPill($"SHIELD {CeilSec(_player.ActiveShieldTimer)}s", new Color(0.32f, 0.90f, 1.0f));
 		if (mgr != null)
 		{
-			if (mgr.HasEffect(StatusEffectType.Burn)) AddPill($"BURN {mgr.GetEffectValue(StatusEffectType.Burn):0}s", new Color(1.0f, 0.48f, 0.16f));
-			if (mgr.HasEffect(StatusEffectType.Poison)) AddPill($"POISON {mgr.GetEffectValue(StatusEffectType.Poison):0}s", new Color(0.38f, 0.92f, 0.36f));
-			if (mgr.HasEffect(StatusEffectType.Bleed)) AddPill($"BLEED {mgr.GetEffectValue(StatusEffectType.Bleed):0}s", new Color(0.96f, 0.24f, 0.30f));
-			if (mgr.HasEffect(StatusEffectType.Slow)) AddPill($"SLOW {mgr.GetEffectValue(StatusEffectType.Slow):0}s", new Color(0.45f, 0.72f, 1.0f));
+			if (mgr.HasEffect(StatusEffectType.Stun)) AddPill($"STUN {CeilSec(mgr.GetEffectValue(StatusEffectType.Stun))}s", new Color(1.0f, 0.88f, 0.28f));
+			if (mgr.HasEffect(StatusEffectType.Root)) AddPill($"ROOT {CeilSec(mgr.GetEffectValue(StatusEffectType.Root))}s", new Color(0.76f, 0.52f, 0.98f));
+			if (mgr.HasEffect(StatusEffectType.Disarm)) AddPill($"DISARM {CeilSec(mgr.GetEffectValue(StatusEffectType.Disarm))}s", new Color(0.85f, 0.62f, 0.48f));
+			if (mgr.HasEffect(StatusEffectType.Burn)) AddPill($"BURN {CeilSec(mgr.GetEffectValue(StatusEffectType.Burn))}s", new Color(1.0f, 0.48f, 0.16f));
+			if (mgr.HasEffect(StatusEffectType.Poison)) AddPill($"POISON {CeilSec(mgr.GetEffectValue(StatusEffectType.Poison))}s", new Color(0.38f, 0.92f, 0.36f));
+			if (mgr.HasEffect(StatusEffectType.Bleed)) AddPill($"BLEED {CeilSec(mgr.GetEffectValue(StatusEffectType.Bleed))}s", new Color(0.96f, 0.24f, 0.30f));
+			if (mgr.HasEffect(StatusEffectType.Slow)) AddPill($"SLOW {CeilSec(mgr.GetEffectValue(StatusEffectType.Slow))}s", new Color(0.45f, 0.72f, 1.0f));
 		}
 	}
 
@@ -2085,6 +3059,11 @@ public partial class HUD : CanvasLayer
 		if (!IsInstanceValid(_madnessContainer) || !IsInstanceValid(_player)) return;
 		bool unlocked = _player.IsMadnessUnlocked();
 		_madnessContainer.Visible = unlocked;
+		if (unlocked != _lastMadnessVisible)
+		{
+			_lastMadnessVisible = unlocked;
+			UpdateAbilitiesUI();
+		}
 		if (!unlocked)
 		{
 			if (IsInstanceValid(_madnessEdgeFrame)) _madnessEdgeFrame.Visible = false;
@@ -2146,8 +3125,8 @@ public partial class HUD : CanvasLayer
 		_spectateBanner.SetAnchorsPreset(Control.LayoutPreset.CenterBottom);
 		_spectateBanner.OffsetLeft = -190;
 		_spectateBanner.OffsetRight = 190;
-		_spectateBanner.OffsetTop = -152;
-		_spectateBanner.OffsetBottom = -124;
+		_spectateBanner.OffsetTop = -176;
+		_spectateBanner.OffsetBottom = -148;
 		_spectateBanner.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
 			new Color(0.05f, 0.05f, 0.08f, 0.90f),
 			new Color(0.55f, 0.75f, 0.98f, 0.85f),
@@ -2261,6 +3240,7 @@ public partial class HUD : CanvasLayer
 			var panel = new PanelContainer
 			{
 				CustomMinimumSize = new Vector2(190, 30),
+				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
 			Color border = dead ? new Color(0.55f, 0.24f, 0.26f, 0.85f) : new Color(0.55f, 0.46f, 0.28f, 0.85f);
@@ -2399,6 +3379,20 @@ public partial class HUD : CanvasLayer
 
 	private void CreateTabOverlayUI(Font font)
 	{
+		Font boldTitleFont = CreateReadableFont(font, 0.26f);
+		Font sectionFont = CreateReadableFont(font, 0.20f);
+
+		_tabDimmer = new ColorRect
+		{
+			Name = "TabDashboardDimmer",
+			LayoutMode = 1,
+			Color = new Color(0.015f, 0.018f, 0.032f, 0.54f),
+			MouseFilter = Control.MouseFilterEnum.Ignore,
+			Visible = false
+		};
+		_tabDimmer.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+		_hudRoot.AddChild(_tabDimmer);
+
 		_tabOverlay = new PanelContainer
 		{
 			Name = "TabInfoOverlay",
@@ -2406,50 +3400,157 @@ public partial class HUD : CanvasLayer
 			MouseFilter = Control.MouseFilterEnum.Ignore,
 			Visible = false
 		};
-		_tabOverlay.SetAnchorsPreset(Control.LayoutPreset.TopRight);
-		_tabOverlay.GrowHorizontal = Control.GrowDirection.Begin;
-		_tabOverlay.GrowVertical = Control.GrowDirection.End;
-		_tabOverlay.OffsetLeft = -10;
-		_tabOverlay.OffsetRight = -10;
-		_tabOverlay.OffsetTop = 64;
-		_tabOverlay.OffsetBottom = 64;
+		_tabOverlay.SetAnchorsPreset(Control.LayoutPreset.Center);
+		_tabOverlay.OffsetLeft = -382;
+		_tabOverlay.OffsetRight = 382;
+		_tabOverlay.OffsetTop = -210;
+		_tabOverlay.OffsetBottom = 210;
 
-		var outerStyle = DungeonVisuals.CreatePillStyle(
-			new Color(0.042f, 0.046f, 0.078f, 0.92f),
-			new Color(0.78f, 0.64f, 0.30f, 0.82f),
-			2, 5, 11, 9);
-		outerStyle.ShadowSize = 6;
-		outerStyle.ShadowColor = new Color(0f, 0f, 0f, 0.60f);
+		var outerStyle = DungeonVisuals.CreatePanelStyle(
+			new Color(0.040f, 0.044f, 0.074f, 0.96f),
+			new Color(0.84f, 0.68f, 0.30f, 0.88f),
+			2, 6, 10, new Color(0f, 0f, 0f, 0.72f));
+		outerStyle.ContentMarginLeft = 12;
+		outerStyle.ContentMarginRight = 12;
+		outerStyle.ContentMarginTop = 9;
+		outerStyle.ContentMarginBottom = 10;
 		_tabOverlay.AddThemeStyleboxOverride("panel", outerStyle);
 		_hudRoot.AddChild(_tabOverlay);
+		DungeonVisuals.AttachFrameAccent(_tabOverlay, DungeonVisuals.BrassGold, 3);
 
-		var rootVBox = new VBoxContainer
-		{
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
+		var rootVBox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
 		rootVBox.AddThemeConstantOverride("separation", 6);
 		_tabOverlay.AddChild(rootVBox);
 
-		var headerRow = new HBoxContainer
-		{
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
+		// ── HEADER BAR ──
+		var headerRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
 		headerRow.AddThemeConstantOverride("separation", 8);
 		rootVBox.AddChild(headerRow);
 
-		var headerTitleLabel = new Label
+		_tabHeroLabel = new Label
 		{
-			Text = "RUN OVERVIEW",
-			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			Text = "HERO",
 			VerticalAlignment = VerticalAlignment.Center,
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		if (font != null) headerTitleLabel.AddThemeFontOverride("font", font);
-		headerTitleLabel.AddThemeFontSizeOverride("font_size", 16);
-		headerTitleLabel.AddThemeColorOverride("font_color", DungeonVisuals.BrassGold);
-		DungeonVisuals.ApplyPixelOutline(headerTitleLabel, 2);
-		headerRow.AddChild(headerTitleLabel);
+		if (boldTitleFont != null) _tabHeroLabel.AddThemeFontOverride("font", boldTitleFont);
+		_tabHeroLabel.AddThemeFontSizeOverride("font_size", 19);
+		_tabHeroLabel.AddThemeColorOverride("font_color", DungeonVisuals.BrassGold);
+		DungeonVisuals.ApplyPixelOutline(_tabHeroLabel, 2);
+		headerRow.AddChild(_tabHeroLabel);
 
+		_tabSpPill = new PanelContainer
+		{
+			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+			MouseFilter = Control.MouseFilterEnum.Ignore,
+			Visible = false
+		};
+		_tabSpPill.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
+			new Color(0.18f, 0.13f, 0.03f, 0.95f),
+			DungeonVisuals.BrassGold,
+			1, 3, 6, 1));
+		headerRow.AddChild(_tabSpPill);
+
+		_tabSpLabel = new Label
+		{
+			Text = "1 SP",
+			HorizontalAlignment = HorizontalAlignment.Center,
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (sectionFont != null) _tabSpLabel.AddThemeFontOverride("font", sectionFont);
+		_tabSpLabel.AddThemeFontSizeOverride("font_size", 12);
+		_tabSpLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.92f, 0.48f));
+		DungeonVisuals.ApplyPixelOutline(_tabSpLabel, 1);
+		_tabSpPill.AddChild(_tabSpLabel);
+
+		headerRow.AddChild(new Control
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		});
+
+		_tabRunInfoLabel = new Label
+		{
+			Text = "FLOOR 1   •   00:00",
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (sectionFont != null) _tabRunInfoLabel.AddThemeFontOverride("font", sectionFont);
+		_tabRunInfoLabel.AddThemeFontSizeOverride("font_size", 14);
+		_tabRunInfoLabel.AddThemeColorOverride("font_color", DungeonVisuals.Parchment);
+		DungeonVisuals.ApplyPixelOutline(_tabRunInfoLabel, 2);
+		headerRow.AddChild(_tabRunInfoLabel);
+
+		_tabEventPill = new PanelContainer
+		{
+			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+			MouseFilter = Control.MouseFilterEnum.Ignore,
+			Visible = false
+		};
+		_tabEventPill.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
+			new Color(0.10f, 0.05f, 0.06f, 0.92f),
+			new Color(0.95f, 0.62f, 0.24f, 0.85f),
+			1, 3, 6, 1));
+		headerRow.AddChild(_tabEventPill);
+
+		_tabEventLabel = new Label
+		{
+			Text = "",
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (sectionFont != null) _tabEventLabel.AddThemeFontOverride("font", sectionFont);
+		_tabEventLabel.AddThemeFontSizeOverride("font_size", 12);
+		DungeonVisuals.ApplyPixelOutline(_tabEventLabel, 1);
+		_tabEventPill.AddChild(_tabEventLabel);
+
+		// Gold pill in header
+		var goldPill = new PanelContainer
+		{
+			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		goldPill.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
+			new Color(0.08f, 0.07f, 0.04f, 0.94f),
+			new Color(0.85f, 0.68f, 0.24f, 0.78f),
+			1, 3, 6, 1));
+		headerRow.AddChild(goldPill);
+
+		var goldRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+		goldRow.AddThemeConstantOverride("separation", 4);
+		goldPill.AddChild(goldRow);
+
+		Texture2D coinTex = ResourceLoader.Exists("res://assets/objects/coin/coin_anim_f0.png")
+			? GD.Load<Texture2D>("res://assets/objects/coin/coin_anim_f0.png")
+			: null;
+		if (coinTex != null)
+		{
+			goldRow.AddChild(new TextureRect
+			{
+				Texture = coinTex,
+				TextureFilter = CanvasItem.TextureFilterEnum.Nearest,
+				CustomMinimumSize = new Vector2(13, 13),
+				SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+				ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+				StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			});
+		}
+
+		_tabGoldLabel = new Label
+		{
+			Text = "0",
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (sectionFont != null) _tabGoldLabel.AddThemeFontOverride("font", sectionFont);
+		_tabGoldLabel.AddThemeFontSizeOverride("font_size", 14);
+		_tabGoldLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.90f, 0.42f));
+		DungeonVisuals.ApplyPixelOutline(_tabGoldLabel, 1);
+		goldRow.AddChild(_tabGoldLabel);
+
+		// [HOLD TAB] key pill
 		var keyPill = new PanelContainer
 		{
 			SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
@@ -2457,159 +3558,308 @@ public partial class HUD : CanvasLayer
 		};
 		keyPill.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
 			new Color(0.09f, 0.10f, 0.15f, 0.92f),
-			new Color(0.45f, 0.48f, 0.58f, 0.70f),
-			1, 3, 5, 2));
+			new Color(0.45f, 0.48f, 0.58f, 0.72f),
+			1, 3, 6, 1));
 		headerRow.AddChild(keyPill);
 
-		var closeHint = new Label
+		var holdHint = new Label
 		{
-			Text = "TAB",
+			Text = "HOLD TAB",
 			HorizontalAlignment = HorizontalAlignment.Center,
 			VerticalAlignment = VerticalAlignment.Center,
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		if (font != null) closeHint.AddThemeFontOverride("font", font);
-		closeHint.AddThemeFontSizeOverride("font_size", 14);
-		closeHint.AddThemeColorOverride("font_color", new Color(0.76f, 0.80f, 0.88f));
-		DungeonVisuals.ApplyPixelOutline(closeHint, 1);
-		keyPill.AddChild(closeHint);
+		if (sectionFont != null) holdHint.AddThemeFontOverride("font", sectionFont);
+		holdHint.AddThemeFontSizeOverride("font_size", 12);
+		holdHint.AddThemeColorOverride("font_color", new Color(0.76f, 0.80f, 0.88f));
+		DungeonVisuals.ApplyPixelOutline(holdHint, 1);
+		keyPill.AddChild(holdHint);
 
-		var divider = new ColorRect
+		// Header divider
+		rootVBox.AddChild(new ColorRect
 		{
 			CustomMinimumSize = new Vector2(0, 1),
-			Color = new Color(0.82f, 0.68f, 0.32f, 0.28f),
+			Color = new Color(0.84f, 0.68f, 0.30f, 0.35f),
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		});
+
+		// ── TWO-COLUMN BODY ──
+		var bodyRow = new HBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			SizeFlagsVertical = Control.SizeFlags.ExpandFill,
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		rootVBox.AddChild(divider);
+		bodyRow.AddThemeConstantOverride("separation", 10);
+		rootVBox.AddChild(bodyRow);
 
-		// Co-op Party section
+		Label MakeSectionHeader(string text, Color color)
+		{
+			var lbl = new Label
+			{
+				Text = text,
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (sectionFont != null) lbl.AddThemeFontOverride("font", sectionFont);
+			lbl.AddThemeFontSizeOverride("font_size", 13);
+			lbl.AddThemeColorOverride("font_color", color);
+			DungeonVisuals.ApplyPixelOutline(lbl, 1);
+			return lbl;
+		}
+
+		// LEFT COLUMN: Abilities, Arsenal, Hero Stats
+		_tabLeftScroll = new ScrollContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+			SizeFlagsStretchRatio = 1.06f,
+			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+			VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+			FollowFocus = false,
+			MouseFilter = Control.MouseFilterEnum.Pass
+		};
+		bodyRow.AddChild(_tabLeftScroll);
+
+		var leftCol = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		leftCol.AddThemeConstantOverride("separation", 6);
+		_tabLeftScroll.AddChild(leftCol);
+
+		// 1) Abilities
+		leftCol.AddChild(MakeSectionHeader("ABILITIES", new Color(1.0f, 0.78f, 0.38f)));
+		_tabAbilitiesList = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		_tabAbilitiesList.AddThemeConstantOverride("separation", 4);
+		leftCol.AddChild(_tabAbilitiesList);
+
+		// 2) Arsenal (Weapons 1-3)
+		leftCol.AddChild(MakeSectionHeader("ARSENAL  [1-3]", new Color(0.68f, 0.84f, 1.0f)));
+		_tabWeaponsRow = new HBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		_tabWeaponsRow.AddThemeConstantOverride("separation", 6);
+		leftCol.AddChild(_tabWeaponsRow);
+
+		// 3) Hero Stats Grid
+		leftCol.AddChild(MakeSectionHeader("CHARACTER STATS", DungeonVisuals.Parchment));
+		var statsCard = new PanelContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		statsCard.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
+			new Color(0.052f, 0.058f, 0.094f, 0.94f),
+			new Color(0.42f, 0.44f, 0.56f, 0.55f),
+			1, 4, 8, 6));
+		leftCol.AddChild(statsCard);
+
+		var statsGrid = new GridContainer
+		{
+			Columns = 3,
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		statsGrid.AddThemeConstantOverride("h_separation", 8);
+		statsGrid.AddThemeConstantOverride("v_separation", 4);
+		statsCard.AddChild(statsGrid);
+
+		Label AddDashStat(string tag, Color col, out Control cell)
+		{
+			var row = new HBoxContainer
+			{
+				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			row.AddThemeConstantOverride("separation", 4);
+
+			var tLbl = new Label
+			{
+				Text = tag,
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (sectionFont != null) tLbl.AddThemeFontOverride("font", sectionFont);
+			tLbl.AddThemeFontSizeOverride("font_size", 12);
+			tLbl.AddThemeColorOverride("font_color", col);
+			DungeonVisuals.ApplyPixelOutline(tLbl, 1);
+			row.AddChild(tLbl);
+
+			var vLbl = new Label
+			{
+				Text = "-",
+				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+				HorizontalAlignment = HorizontalAlignment.Right,
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			if (sectionFont != null) vLbl.AddThemeFontOverride("font", sectionFont);
+			vLbl.AddThemeFontSizeOverride("font_size", 13);
+			vLbl.AddThemeColorOverride("font_color", DungeonVisuals.Parchment);
+			DungeonVisuals.ApplyPixelOutline(vLbl, 1);
+			row.AddChild(vLbl);
+
+			statsGrid.AddChild(row);
+			cell = row;
+			return vLbl;
+		}
+
+		_tabStatHpVal = AddDashStat("HP", new Color(1.0f, 0.46f, 0.50f), out _);
+		_tabStatMpVal = AddDashStat("MP", new Color(0.45f, 0.78f, 1.0f), out _);
+		_tabStatDmgVal = AddDashStat("DMG", new Color(1.0f, 0.65f, 0.32f), out _);
+		_tabStatRofVal = AddDashStat("ROF", new Color(1.0f, 0.86f, 0.36f), out _);
+		_tabStatCritVal = AddDashStat("CRIT", new Color(1.0f, 0.40f, 0.52f), out _);
+		_tabStatSpdVal = AddDashStat("SPD", new Color(0.46f, 0.88f, 1.0f), out _);
+		_tabStatHprVal = AddDashStat("HPR", new Color(0.42f, 0.94f, 0.56f), out _);
+		_tabStatMprVal = AddDashStat("MPR", new Color(0.45f, 0.72f, 1.0f), out _);
+		_tabStatMadVal = AddDashStat("MAD", new Color(0.98f, 0.34f, 0.38f), out _tabStatMadCell);
+		_tabStatMadCell.Visible = false;
+		_tabStatMeleeResVal = AddDashStat("MEL RES", new Color(0.84f, 0.74f, 0.54f), out _);
+		_tabStatRangedResVal = AddDashStat("RNG RES", new Color(0.62f, 0.82f, 0.96f), out _);
+		_tabStatEffectResVal = AddDashStat("EFF RES", new Color(0.76f, 0.64f, 0.98f), out _);
+
+		// Vertical Brass Divider
+		bodyRow.AddChild(new ColorRect
+		{
+			CustomMinimumSize = new Vector2(1, 0),
+			Color = new Color(0.84f, 0.68f, 0.30f, 0.28f),
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		});
+
+		// RIGHT COLUMN: Relics Icon Grid, Altar Upgrades Icon Grid, Co-op Party
+		_tabRightScroll = new ScrollContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+			SizeFlagsStretchRatio = 0.94f,
+			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+			VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+			FollowFocus = false,
+			MouseFilter = Control.MouseFilterEnum.Pass
+		};
+		bodyRow.AddChild(_tabRightScroll);
+
+		var rightCol = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		rightCol.AddThemeConstantOverride("separation", 6);
+		_tabRightScroll.AddChild(rightCol);
+
+		// 1) Relics Section
+		_tabRelicsHeaderLabel = MakeSectionHeader("RELICS", DungeonVisuals.ArcaneCyan);
+		rightCol.AddChild(_tabRelicsHeaderLabel);
+
+		_relicsEmptyLabel = new Label
+		{
+			Text = "No relics acquired yet",
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (font != null) _relicsEmptyLabel.AddThemeFontOverride("font", font);
+		_relicsEmptyLabel.AddThemeFontSizeOverride("font_size", 13);
+		_relicsEmptyLabel.AddThemeColorOverride("font_color", new Color(0.54f, 0.58f, 0.68f));
+		DungeonVisuals.ApplyPixelOutline(_relicsEmptyLabel, 1);
+		rightCol.AddChild(_relicsEmptyLabel);
+
+		var relicsGrid = new GridContainer
+		{
+			Name = "RelicsList",
+			Columns = 6,
+			MouseFilter = Control.MouseFilterEnum.Ignore,
+			Visible = false
+		};
+		relicsGrid.AddThemeConstantOverride("h_separation", 6);
+		relicsGrid.AddThemeConstantOverride("v_separation", 6);
+		rightCol.AddChild(relicsGrid);
+		_relicsContainer = relicsGrid;
+
+		rightCol.AddChild(new ColorRect
+		{
+			CustomMinimumSize = new Vector2(0, 1),
+			Color = new Color(0.84f, 0.68f, 0.30f, 0.22f),
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		});
+
+		// 2) Shop Upgrades Section
+		_tabUpgradesHeaderLabel = MakeSectionHeader("ALTAR UPGRADES", DungeonVisuals.BrassGold);
+		rightCol.AddChild(_tabUpgradesHeaderLabel);
+
+		_upgradesEmptyLabel = new Label
+		{
+			Text = "No altar upgrades purchased yet",
+			VerticalAlignment = VerticalAlignment.Center,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		if (font != null) _upgradesEmptyLabel.AddThemeFontOverride("font", font);
+		_upgradesEmptyLabel.AddThemeFontSizeOverride("font_size", 13);
+		_upgradesEmptyLabel.AddThemeColorOverride("font_color", new Color(0.54f, 0.58f, 0.68f));
+		DungeonVisuals.ApplyPixelOutline(_upgradesEmptyLabel, 1);
+		rightCol.AddChild(_upgradesEmptyLabel);
+
+		var upgradesGrid = new GridContainer
+		{
+			Name = "UpgradesList",
+			Columns = 6,
+			MouseFilter = Control.MouseFilterEnum.Ignore,
+			Visible = false
+		};
+		upgradesGrid.AddThemeConstantOverride("h_separation", 6);
+		upgradesGrid.AddThemeConstantOverride("v_separation", 6);
+		rightCol.AddChild(upgradesGrid);
+		_upgradesContainer = upgradesGrid;
+
+		// 3) Co-op Party Section (only shown in co-op when teammates exist)
 		_tabPartySection = new VBoxContainer
 		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
 			MouseFilter = Control.MouseFilterEnum.Ignore,
 			Visible = false
 		};
 		_tabPartySection.AddThemeConstantOverride("separation", 4);
-		rootVBox.AddChild(_tabPartySection);
+		rightCol.AddChild(_tabPartySection);
 
-		var partyHdr = new Label
+		_tabPartySection.AddChild(new ColorRect
 		{
-			Text = "PARTY",
-			VerticalAlignment = VerticalAlignment.Center,
+			CustomMinimumSize = new Vector2(0, 1),
+			Color = new Color(0.45f, 0.56f, 0.74f, 0.28f),
 			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		if (font != null) partyHdr.AddThemeFontOverride("font", font);
-		partyHdr.AddThemeFontSizeOverride("font_size", 12);
-		partyHdr.AddThemeColorOverride("font_color", new Color(0.58f, 0.84f, 1.0f));
-		DungeonVisuals.ApplyPixelOutline(partyHdr, 1);
-		_tabPartySection.AddChild(partyHdr);
+		});
+
+		_tabPartySection.AddChild(MakeSectionHeader("PARTY", new Color(0.58f, 0.84f, 1.0f)));
 
 		_partyRosterContainer = new VBoxContainer
 		{
 			Name = "PartyRosterContainer",
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
 		_partyRosterContainer.AddThemeConstantOverride("separation", 4);
 		_tabPartySection.AddChild(_partyRosterContainer);
 
-		var partyDivider = new ColorRect
-		{
-			CustomMinimumSize = new Vector2(0, 1),
-			Color = new Color(0.45f, 0.52f, 0.68f, 0.24f),
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		_tabPartySection.AddChild(partyDivider);
-
-		_relicsEmptyLabel = new Label
-		{
-			Text = "No relics or upgrades collected yet",
-			VerticalAlignment = VerticalAlignment.Center,
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		if (font != null) _relicsEmptyLabel.AddThemeFontOverride("font", font);
-		_relicsEmptyLabel.AddThemeFontSizeOverride("font_size", 16);
-		_relicsEmptyLabel.AddThemeColorOverride("font_color", new Color(0.62f, 0.65f, 0.74f));
-		DungeonVisuals.ApplyPixelOutline(_relicsEmptyLabel, 1);
-		rootVBox.AddChild(_relicsEmptyLabel);
-
-		// 1. Relics section
-		_tabRelicsSection = new VBoxContainer
-		{
-			MouseFilter = Control.MouseFilterEnum.Ignore,
-			Visible = false
-		};
-		_tabRelicsSection.AddThemeConstantOverride("separation", 4);
-		rootVBox.AddChild(_tabRelicsSection);
-
-		var relicsHdr = new Label
-		{
-			Text = "RELICS",
-			VerticalAlignment = VerticalAlignment.Center,
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		if (font != null) relicsHdr.AddThemeFontOverride("font", font);
-		relicsHdr.AddThemeFontSizeOverride("font_size", 13);
-		relicsHdr.AddThemeColorOverride("font_color", DungeonVisuals.ArcaneCyan);
-		DungeonVisuals.ApplyPixelOutline(relicsHdr, 1);
-		_tabRelicsSection.AddChild(relicsHdr);
-
-		var relicsGrid = new GridContainer
-		{
-			Name = "RelicsList",
-			Columns = 1,
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		relicsGrid.AddThemeConstantOverride("h_separation", 6);
-		relicsGrid.AddThemeConstantOverride("v_separation", 5);
-		_tabRelicsSection.AddChild(relicsGrid);
-		_relicsContainer = relicsGrid;
-
-		_tabSectionsDivider = new ColorRect
-		{
-			CustomMinimumSize = new Vector2(0, 1),
-			Color = new Color(0.82f, 0.68f, 0.32f, 0.22f),
-			MouseFilter = Control.MouseFilterEnum.Ignore,
-			Visible = false
-		};
-		rootVBox.AddChild(_tabSectionsDivider);
-
-		// 2. Upgrades section
-		_tabUpgradesSection = new VBoxContainer
-		{
-			MouseFilter = Control.MouseFilterEnum.Ignore,
-			Visible = false
-		};
-		_tabUpgradesSection.AddThemeConstantOverride("separation", 4);
-		rootVBox.AddChild(_tabUpgradesSection);
-
-		var upgradesHdr = new Label
-		{
-			Text = "UPGRADES",
-			VerticalAlignment = VerticalAlignment.Center,
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		if (font != null) upgradesHdr.AddThemeFontOverride("font", font);
-		upgradesHdr.AddThemeFontSizeOverride("font_size", 13);
-		upgradesHdr.AddThemeColorOverride("font_color", DungeonVisuals.BrassGold);
-		DungeonVisuals.ApplyPixelOutline(upgradesHdr, 1);
-		_tabUpgradesSection.AddChild(upgradesHdr);
-
-		var upgradesGrid = new GridContainer
-		{
-			Name = "UpgradesList",
-			Columns = 1,
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		upgradesGrid.AddThemeConstantOverride("h_separation", 6);
-		upgradesGrid.AddThemeConstantOverride("v_separation", 5);
-		_tabUpgradesSection.AddChild(upgradesGrid);
-		_upgradesContainer = upgradesGrid;
-
 		CreateTabTooltipUI(font);
 	}
 
-	private void ToggleTabOverlay()
+	public void CloseTabOverlay() => SetTabOpen(false);
+
+	private void SetTabOpen(bool open)
 	{
-		_isTabOpen = !_isTabOpen;
+		if (_isTabOpen == open) return;
+		_isTabOpen = open;
+
+		if (IsInstanceValid(_tabDimmer))
+		{
+			_tabDimmer.Visible = _isTabOpen;
+		}
 		if (IsInstanceValid(_tabOverlay))
 		{
 			_tabOverlay.Visible = _isTabOpen;
@@ -2617,22 +3867,24 @@ public partial class HUD : CanvasLayer
 
 		if (_isTabOpen)
 		{
+			_tabLiveRefreshTimer = 0.15f;
+			if (IsInstanceValid(_weaponTooltipPanel)) _weaponTooltipPanel.Visible = false;
 			UpdateTabOverlayAnchor();
 			UpdateRelicsUI();
 			UpdatePartyRosterUI();
 		}
 		else
 		{
-			UpdateTabHoverTooltip();
+			UpdateTabHoverTooltip(0.0f);
 		}
 		RefreshStatsImmediate();
 
 		if (IsInstanceValid(_statsPanel))
 		{
 			if (IsInstanceValid(_statsFadeTween)) _statsFadeTween.Kill();
-			float targetAlpha = _isTabOpen ? 0.98f : 0.22f;
+			float targetAlpha = _isTabOpen ? 0.0f : 0.22f;
 			_statsFadeTween = CreateTween();
-			_statsFadeTween.TweenProperty(_statsPanel, "modulate:a", targetAlpha, 0.12);
+			_statsFadeTween.TweenProperty(_statsPanel, "modulate:a", targetAlpha, 0.10);
 		}
 	}
 
@@ -2750,6 +4002,8 @@ public partial class StatGlyph : Control
 	private readonly GlyphType _type;
 	private readonly Color _color;
 
+	public StatGlyph() : this(GlyphType.Damage, Colors.White) { }
+
 	public StatGlyph(GlyphType type, Color color)
 	{
 		_type = type;
@@ -2859,6 +4113,8 @@ public partial class WeaponShowcaseSlot : Control
 	private bool _isSelected = false;
 	private float _reloadProgress = -1.0f;
 
+	public WeaponShowcaseSlot() : this(1, null) { }
+
 	public WeaponShowcaseSlot(int slotNumber, Font font)
 	{
 		_slotNumber = slotNumber;
@@ -2916,9 +4172,10 @@ public partial class WeaponShowcaseSlot : Control
 		float effectiveDmg = weapon.Damage * damageMultiplier;
 		string ammoText = weapon.IsContinuousLaser
 			? "BEAM"
-			: ((weapon.IsRanged && weapon.MaxAmmo < 500) ? weapon.MaxAmmo.ToString() : (weapon.IsRanged ? "INF" : "-"));
+			: (weapon.UsesAmmo ? weapon.MaxAmmo.ToString() : (weapon.IsRanged ? "INF" : "-"));
 
-		string header = isGroundPickup ? $"{displayName.ToUpper()} [E]" : displayName.ToUpper();
+		string interactKey = SettingsManager.GetActionKeyLabel("interact", "E");
+		string header = isGroundPickup ? $"{displayName.ToUpper()} [{interactKey}]" : displayName.ToUpper();
 		string manaLine = weapon.IsContinuousLaser
 			? $"\nMP/S: {weapon.ManaCost:0.#}  SPLASH: {(weapon.SplashRadius > 0 ? weapon.SplashRadius : 28f) * (hasPrismRelic ? 1.35f : 1.0f):0}px" + (hasPrismRelic ? " BOUNCE" : "")
 			: (weapon.ManaCost > 0.01f ? $"\nMANA: {weapon.ManaCost:0.#}  RLD: {weapon.ReloadTime:0.##}s" : "");

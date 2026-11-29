@@ -1,14 +1,10 @@
-[gd_scene load_steps=10 format=3 uid="uid://37bg77l5ymch"]
+[gd_scene load_steps=6 format=3 uid="uid://37bg77l5ymch"]
 
 [ext_resource type="Script" uid="uid://crkll016e5w10" path="res://scripts/entities/Level.cs" id="1_level_script"]
 [ext_resource type="PackedScene" uid="uid://nfl7ggdvuwmr" path="res://scene/actors/player.tscn" id="2_p3y32"]
 [ext_resource type="Script" uid="uid://cw5gfofmcsx2t" path="res://scripts/entities/WaveManager.cs" id="4_wave"]
 [ext_resource type="PackedScene" uid="uid://b8y1v2d6q4p5r" path="res://scene/levels/hud.tscn" id="6_hud"]
-[ext_resource type="PackedScene" uid="uid://bm6pr21pa5rf5" path="res://scene/weapons/weapon_pickup.tscn" id="7_pickup"]
-[ext_resource type="Resource" uid="uid://bn6km80t4oi27" path="res://data/waepons/dagger.tres" id="8_dagger_res"]
 [ext_resource type="PackedScene" uid="uid://bpawa80t2jbid" path="res://scene/levels/map.tscn" id="8_htqai"]
-[ext_resource type="Resource" uid="uid://bna55p0vfoiby" path="res://data/waepons/revolver.tres" id="9_revolver_res"]
-[ext_resource type="Resource" uid="uid://d0w28ty2vtvfs" path="res://data/waepons/shotgun.tres" id="10_shotgun_res"]
 
 [node name="Level" type="Node2D"]
 script = ExtResource("1_level_script")

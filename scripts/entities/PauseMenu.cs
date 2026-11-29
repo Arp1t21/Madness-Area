@@ -5,6 +5,7 @@ public partial class PauseMenu : CanvasLayer
 {
 	public override void _Ready()
 	{
+		AddToGroup("ModalUI");
 		ProcessMode = ProcessModeEnum.Always;
 		Layer = 15;
 		SettingsManager.ApplyFontQualityFixes();
@@ -145,6 +146,8 @@ public partial class PauseMenu : CanvasLayer
 		{
 			SaveManager.SaveGame(SaveManager.CurrentSave);
 		}
+		SaveManager.CurrentSave = null;
+		SaveManager.ActiveSlotId = "";
 
 		GetTree().Paused = false;
 		GetTree().ChangeSceneToFile("res://scene/levels/main_menu.tscn");

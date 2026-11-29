@@ -9,6 +9,8 @@ public abstract partial class PickupItem : Node2D
 	private bool _isAnimatingSpawn = true;
 	private Node2D _targetPlayer;
 	private Area2D _area;
+	private Tween _spawnTween;
+	private Tween _scaleTween;
 	private float _speed = 200.0f;
 	private float _pickupDelay = 0.15f;
 
@@ -22,6 +24,7 @@ public abstract partial class PickupItem : Node2D
 
 	protected abstract AudioStream GetPickupSound();
 	protected abstract void ApplyPickupEffect(Player player);
+	protected virtual bool CanPlayerPickup(Player player) => player != null && GodotObject.IsInstanceValid(player) && !player.IsDead;
 
 	public override void _Ready()
 	{
@@ -73,16 +76,19 @@ public abstract partial class PickupItem : Node2D
 		_isAnimatingSpawn = true;
 
 		Vector2 startPos = GlobalPosition;
-		Vector2 jumpPos = startPos + new Vector2(0, -20.0f);
-		Vector2 landPos = startPos + new Vector2((float)GD.RandRange(-15.0, 15.0), 5.0f);
+		Vector2 rawLandPos = startPos + new Vector2((float)GD.RandRange(-15.0, 15.0), 5.0f);
+		var level = GetTree()?.GetFirstNodeInGroup("Level") as Level;
+		Vector2 landPos = level != null ? level.FindNearestFreeSpot(rawLandPos) : rawLandPos;
+		Vector2 jumpPos = (startPos + landPos) * 0.5f + new Vector2(0, -18.0f);
 
-		var tween = CreateTween();
-		tween.TweenProperty(this, "global_position", jumpPos, 0.25f)
+		_spawnTween?.Kill();
+		_spawnTween = CreateTween();
+		_spawnTween.TweenProperty(this, "global_position", jumpPos, 0.25f)
 			.SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
-		tween.TweenProperty(this, "global_position", landPos, 0.25f)
+		_spawnTween.TweenProperty(this, "global_position", landPos, 0.25f)
 			.SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.In);
 
-		tween.Finished += () => _isAnimatingSpawn = false;
+		_spawnTween.Finished += () => _isAnimatingSpawn = false;
 	}
 
 	public override void _Process(double delta)
@@ -107,8 +113,10 @@ public abstract partial class PickupItem : Node2D
 			{
 				if (!IsCoopSession)
 				{
+					_scaleTween?.Kill();
 					_isBeingPickedUp = false;
 					_targetPlayer = null;
+					_speed = 200.0f;
 					Scale = Vector2.One;
 				}
 				else if (IsServerAuthority)
@@ -118,13 +126,14 @@ public abstract partial class PickupItem : Node2D
 				return;
 			}
 
-			Vector2 direction = (_targetPlayer.GlobalPosition - GlobalPosition).Normalized();
-			GlobalPosition += direction * _speed * (float)delta;
-			_speed += 500.0f * (float)delta;
+			float dt = (float)delta;
+			_speed = Mathf.Min(_speed + 500.0f * dt, 420.0f);
+			float step = _speed * dt;
+			GlobalPosition = GlobalPosition.MoveToward(_targetPlayer.GlobalPosition, step);
 
 			if (IsCoopSession && !IsServerAuthority) return;
 
-			if (GlobalPosition.DistanceTo(_targetPlayer.GlobalPosition) < 6.0f && !_collected)
+			if (GlobalPosition.DistanceTo(_targetPlayer.GlobalPosition) <= Mathf.Max(6.0f, step) && !_collected)
 			{
 				_collected = true;
 				if (_targetPlayer is Player player)
@@ -152,7 +161,7 @@ public abstract partial class PickupItem : Node2D
 		{
 			foreach (var overlapping in _area.GetOverlappingAreas())
 			{
-				if (overlapping.GetParent() is Player overlappingPlayer && !overlappingPlayer.IsDead)
+				if (overlapping.GetParent() is Player overlappingPlayer && CanPlayerPickup(overlappingPlayer))
 				{
 					StartPickup(overlappingPlayer);
 					return;
@@ -162,16 +171,27 @@ public abstract partial class PickupItem : Node2D
 
 		if (IsCoopSession)
 		{
-			var nearbyCoop = NetworkManager.GetNearestAlivePlayer(GetTree(), GlobalPosition);
-			if (nearbyCoop != null && GlobalPosition.DistanceTo(nearbyCoop.GlobalPosition) <= 32.0f)
+			Player best = null;
+			float bestDist = 32.0f;
+			foreach (Player candidate in NetworkManager.GetAlivePlayers(GetTree()))
 			{
-				StartPickup(nearbyCoop);
+				if (!CanPlayerPickup(candidate)) continue;
+				float d = GlobalPosition.DistanceTo(candidate.GlobalPosition);
+				if (d <= bestDist)
+				{
+					bestDist = d;
+					best = candidate;
+				}
+			}
+			if (best != null)
+			{
+				StartPickup(best);
 			}
 			return;
 		}
 
-		var nearby = GetTree().GetFirstNodeInGroup("Player") as Node2D;
-		if (nearby != null && GlobalPosition.DistanceTo(nearby.GlobalPosition) <= 32.0f)
+		var nearby = GetTree().GetFirstNodeInGroup("Player") as Player;
+		if (nearby != null && CanPlayerPickup(nearby) && GlobalPosition.DistanceTo(nearby.GlobalPosition) <= 32.0f)
 		{
 			StartPickup(nearby);
 		}
@@ -180,7 +200,7 @@ public abstract partial class PickupItem : Node2D
 	private void _on_area_2d_area_entered(Area2D area)
 	{
 		if (IsCoopSession && !IsServerAuthority) return;
-		if (!_isBeingPickedUp && !_isAnimatingSpawn && _pickupDelay <= 0 && area.GetParent() is Player player && !player.IsDead)
+		if (!_isBeingPickedUp && !_isAnimatingSpawn && _pickupDelay <= 0 && area.GetParent() is Player player && CanPlayerPickup(player))
 		{
 			StartPickup(player);
 		}
@@ -191,7 +211,7 @@ public abstract partial class PickupItem : Node2D
 		if (IsCoopSession)
 		{
 			if (!IsServerAuthority) return;
-			if (player is Player targetP && !targetP.IsDead)
+			if (player is Player targetP && CanPlayerPickup(targetP))
 			{
 				Rpc(nameof(RpcBeginPickup), (long)targetP.PeerId);
 			}
@@ -203,12 +223,15 @@ public abstract partial class PickupItem : Node2D
 
 	private void BeginPickupLocal(Node2D player)
 	{
+		_spawnTween?.Kill();
+		_scaleTween?.Kill();
 		_isAnimatingSpawn = false;
+		_pickupDelay = 0.0f;
 		_targetPlayer = player;
 		_isBeingPickedUp = true;
 
-		var tween = CreateTween();
-		tween.TweenProperty(this, "scale", Scale * 0.8f, 0.3f);
+		_scaleTween = CreateTween();
+		_scaleTween.TweenProperty(this, "scale", Scale * 0.8f, 0.3f);
 	}
 
 	private void FinishPickupLocal()
@@ -239,9 +262,10 @@ public abstract partial class PickupItem : Node2D
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (IsCoopSession && sender != 0 && sender != 1) return;
+		_scaleTween?.Kill();
 		_isBeingPickedUp = false;
 		_targetPlayer = null;
-		_speed = 250.0f;
+		_speed = 200.0f;
 		Scale = Vector2.One;
 	}
 

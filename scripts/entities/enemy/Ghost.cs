@@ -12,6 +12,7 @@ public partial class Ghost : Enemy
 		base._Ready();
 		if (_sprite != null)
 		{
+			_hitFlashMat = null;
 			_sprite.Material = GameResourceCache.GetUnshadedMaterial();
 			_sprite.SelfModulate = new Color(1.25f, 1.38f, 1.55f, 1.0f);
 		}

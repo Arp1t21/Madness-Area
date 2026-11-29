@@ -48,11 +48,13 @@ public partial class MeleeWeaponVisual : Node2D
 	public void UpdateOrientation(Vector2 targetPos, bool isAttacking)
 	{
 		// Рассчитываем направление от стабильного центра игрока, чтобы избежать осцилляции
-		Vector2 ownerPos = _ownerNode != null ? _ownerNode.GlobalPosition : GlobalPosition;
+		bool ownerValid = _ownerNode != null && GodotObject.IsInstanceValid(_ownerNode);
+		bool ownerSpriteValid = _ownerSprite != null && GodotObject.IsInstanceValid(_ownerSprite);
+		Vector2 ownerPos = ownerValid ? _ownerNode.GlobalPosition : GlobalPosition;
 		float angleToOwner = (targetPos - ownerPos).Angle();
 		
 		// ГИСТЕРЕЗИС (Предотвращение дребезга)
-		bool currentFlip = _ownerSprite?.FlipH ?? false;
+		bool currentFlip = ownerSpriteValid && _ownerSprite.FlipH;
 		bool isLeft = currentFlip;
 		float absAngleDeg = Mathf.Abs(Mathf.RadToDeg(angleToOwner));
 		
@@ -60,7 +62,7 @@ public partial class MeleeWeaponVisual : Node2D
 		else if (absAngleDeg < 80) isLeft = false;
 
 		// Сбрасываем поворот спрайта, когда не атакуем, чтобы он не застревал в угле анимации
-		if (!isAttacking && _sprite != null) {
+		if (!isAttacking && _sprite != null && GodotObject.IsInstanceValid(_sprite)) {
 			_sprite.Rotation = 0;
 		}
 
@@ -81,7 +83,11 @@ public partial class MeleeWeaponVisual : Node2D
 		}
 
 		// 3. ПОВОРОТ ИГРОКА:
-		if (SyncOwnerFlip && _ownerSprite != null) {
+		bool isRemoteCoopEnemy = ownerValid && _ownerNode is Enemy
+			&& NetworkManager.Instance != null
+			&& NetworkManager.Instance.IsCoopSession
+			&& !NetworkManager.Instance.IsServerAuthority;
+		if (SyncOwnerFlip && ownerSpriteValid && !isRemoteCoopEnemy) {
 			_ownerSprite.FlipH = isLeft;
 		}
 	}

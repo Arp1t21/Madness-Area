@@ -21,6 +21,7 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 	private bool _detonated = false;
 	private float _fuseRemaining = 0.0f;
 	private float _animTimer = 0.0f;
+	private int _lastIdleDrawBucket = -1;
 
 	public override void _Ready()
 	{
@@ -76,7 +77,7 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 
 		_promptLabel = new Label
 		{
-			Text = "[E] Light Fuse",
+			Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Light Fuse",
 			Visible = false
 		};
 		DungeonVisuals.StyleWorldPromptLabel(_promptLabel, new Color(1.0f, 0.65f, 0.22f), -24.0f);
@@ -101,7 +102,7 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 		_hitArea = new Area2D
 		{
 			CollisionLayer = 0,
-			CollisionMask = 0xFFFF
+			CollisionMask = 4
 		};
 		var hitShape = new CollisionShape2D
 		{
@@ -115,11 +116,16 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 
 	private void CheckPlayerRange(Node node, bool entered)
 	{
-		if (_detonated || _fuseLit) return;
-		if (node is Player player)
+		if (node is Player player && player.IsLocalPlayer)
 		{
-			if (entered) player.RegisterInteractable(this);
-			else player.UnregisterInteractable(this);
+			if (entered)
+			{
+				if (!_detonated && !_fuseLit && !player.IsDead) player.RegisterInteractable(this);
+			}
+			else
+			{
+				player.UnregisterInteractable(this);
+			}
 		}
 	}
 
@@ -145,7 +151,7 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 	public void Interact(Player player)
 	{
 		if (_detonated || _fuseLit) return;
-		if (IsCoopSession && (player == null || !player.IsLocalPlayer)) return;
+		if (IsCoopSession && (player == null || !player.IsLocalPlayer || player.IsDead)) return;
 		player?.UnregisterInteractable(this);
 		ShowPrompt(false);
 		if (IsCoopSession && !IsServerAuthority)
@@ -162,6 +168,10 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 	private void RpcRequestFuseBomb()
 	{
 		if (!IsServerAuthority || _detonated || _fuseLit) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		Player sender = NetworkManager.GetPlayerByPeerId(GetTree(), senderId);
+		if (sender == null || !GodotObject.IsInstanceValid(sender) || sender.IsDead) return;
+		if (sender.GlobalPosition.DistanceTo(GlobalPosition) > 64.0f) return;
 		BroadcastLightFuse(0.45f);
 	}
 
@@ -190,8 +200,10 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 		if (_fuseLit || _detonated) return;
 		_fuseLit = true;
 		_fuseRemaining = duration;
+		NetworkManager.GetLocalPlayer(GetTree())?.UnregisterInteractable(this);
 		if (_promptLabel != null) _promptLabel.Visible = false;
 		if (_fuseLight != null) _fuseLight.Energy = 1.25f;
+		QueueRedraw();
 	}
 
 	public override void _Process(double delta)
@@ -214,9 +226,19 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 			if (_fuseRemaining <= 0.0f)
 			{
 				Detonate();
+				return;
+			}
+			QueueRedraw();
+		}
+		else
+		{
+			int bucket = Mathf.FloorToInt(_animTimer * 2.0f);
+			if (bucket != _lastIdleDrawBucket)
+			{
+				_lastIdleDrawBucket = bucket;
+				QueueRedraw();
 			}
 		}
-		QueueRedraw();
 	}
 
 	public override void _Draw()
@@ -297,6 +319,7 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 	{
 		if (_promptLabel != null && !_detonated && !_fuseLit)
 		{
+			if (show) _promptLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Light Fuse";
 			_promptLabel.Visible = show;
 		}
 	}
@@ -308,6 +331,7 @@ public partial class SpikeTrapPad : Node2D
 	private AtlasTexture _idleTex;
 	private AtlasTexture _activeTex;
 	private bool _active = false;
+	private static readonly Color IdleModulate = new Color(1.18f, 1.08f, 1.08f, 0.98f);
 
 	public override void _Ready()
 	{
@@ -320,7 +344,7 @@ public partial class SpikeTrapPad : Node2D
 		{
 			Texture = _idleTex,
 			TextureFilter = CanvasItem.TextureFilterEnum.Nearest,
-			Modulate = new Color(1.18f, 1.08f, 1.08f, 0.98f)
+			Modulate = IdleModulate
 		};
 		AddChild(_sprite);
 
@@ -345,6 +369,7 @@ public partial class SpikeTrapPad : Node2D
 			_sprite.Texture = _activeTex;
 			_sprite.Modulate = new Color(1.3f, 0.55f, 0.55f, 1.0f);
 		}
+		QueueRedraw();
 
 		const float hitRadius = 42.0f;
 		Node vfxHost = GetTree()?.CurrentScene ?? GetParent();
@@ -370,15 +395,23 @@ public partial class SpikeTrapPad : Node2D
 			}
 		}
 
-		var t = GetTree().CreateTimer(1.25f, processAlways: false);
+		var t = GetTree()?.CreateTimer(1.25f, processAlways: false);
+		if (t == null)
+		{
+			_active = false;
+			QueueRedraw();
+			return;
+		}
 		t.Timeout += () =>
 		{
+			if (!GodotObject.IsInstanceValid(this)) return;
 			_active = false;
 			if (GodotObject.IsInstanceValid(_sprite))
 			{
 				_sprite.Texture = _idleTex;
-				_sprite.Modulate = new Color(1.05f, 0.95f, 0.95f, 0.95f);
+				_sprite.Modulate = IdleModulate;
 			}
+			QueueRedraw();
 		};
 	}
 }
@@ -427,7 +460,7 @@ public partial class TrapLever : Node2D, IInteractable
 
 		_promptLabel = new Label
 		{
-			Text = "[E] Pull Lever",
+			Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Pull Lever",
 			Visible = false
 		};
 		DungeonVisuals.StyleWorldPromptLabel(_promptLabel, DungeonVisuals.ArcaneCyan, -24.0f);
@@ -448,10 +481,16 @@ public partial class TrapLever : Node2D, IInteractable
 
 	private void CheckRange(Node node, bool entered)
 	{
-		if (node is Player p)
+		if (node is Player p && p.IsLocalPlayer)
 		{
-			if (entered) p.RegisterInteractable(this);
-			else p.UnregisterInteractable(this);
+			if (entered)
+			{
+				if (!p.IsDead) p.RegisterInteractable(this);
+			}
+			else
+			{
+				p.UnregisterInteractable(this);
+			}
 		}
 	}
 
@@ -463,7 +502,7 @@ public partial class TrapLever : Node2D, IInteractable
 			if (_cooldownRemaining <= 0.0f && _sprite != null)
 			{
 				_sprite.Texture = _offTex;
-				if (_promptLabel != null) _promptLabel.Text = "[E] Pull Lever";
+				if (_promptLabel != null) _promptLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Pull Lever";
 			}
 		}
 	}
@@ -474,7 +513,7 @@ public partial class TrapLever : Node2D, IInteractable
 	public void Interact(Player player)
 	{
 		if (_cooldownRemaining > 0.0f) return;
-		if (IsCoopSession && (player == null || !player.IsLocalPlayer)) return;
+		if (IsCoopSession && (player == null || !player.IsLocalPlayer || player.IsDead)) return;
 		if (IsCoopSession && !IsServerAuthority)
 		{
 			RpcId(1, nameof(RpcRequestPullLever));
@@ -494,6 +533,10 @@ public partial class TrapLever : Node2D, IInteractable
 	private void RpcRequestPullLever()
 	{
 		if (!IsServerAuthority || _cooldownRemaining > 0.0f) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		Player sender = NetworkManager.GetPlayerByPeerId(GetTree(), senderId);
+		if (sender == null || !GodotObject.IsInstanceValid(sender) || sender.IsDead) return;
+		if (sender.GlobalPosition.DistanceTo(GlobalPosition) > 64.0f) return;
 		Rpc(nameof(RpcActivateLever));
 	}
 
@@ -530,6 +573,10 @@ public partial class TrapLever : Node2D, IInteractable
 	{
 		if (_promptLabel != null)
 		{
+			if (show && _cooldownRemaining <= 0.0f)
+			{
+				_promptLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Pull Lever";
+			}
 			_promptLabel.Visible = show;
 		}
 	}

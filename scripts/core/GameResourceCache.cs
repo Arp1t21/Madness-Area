@@ -26,9 +26,20 @@ public static class GameResourceCache
 
 	private static Node _audioPoolHost;
 
+	public static void ClearCaches()
+	{
+		_silverFont = null;
+		_forwardFont = null;
+		_unshadedMaterial = null;
+		_lightOnlyMaterial = null;
+		_radialGlowTextures.Clear();
+		_audioPools.Clear();
+		_audioRoundRobin.Clear();
+	}
+
 	public static Font GetSilverFont()
 	{
-		if (_silverFont == null)
+		if (_silverFont == null || !GodotObject.IsInstanceValid(_silverFont))
 		{
 			_silverFont = GD.Load<Font>("res://assets/fonts/silver/SilverCentered.tres");
 			if (_silverFont == null)
@@ -49,7 +60,7 @@ public static class GameResourceCache
 
 	public static Font GetForwardFont()
 	{
-		if (_forwardFont == null)
+		if (_forwardFont == null || !GodotObject.IsInstanceValid(_forwardFont))
 		{
 			_forwardFont = GD.Load<Font>("res://assets/fonts/fff-forward/FffForwardCentered.tres");
 			if (_forwardFont == null)
@@ -130,7 +141,7 @@ public static class GameResourceCache
 
 	public static CanvasItemMaterial GetUnshadedMaterial()
 	{
-		if (_unshadedMaterial == null)
+		if (_unshadedMaterial == null || !GodotObject.IsInstanceValid(_unshadedMaterial))
 		{
 			_unshadedMaterial = new CanvasItemMaterial
 			{
@@ -142,7 +153,7 @@ public static class GameResourceCache
 
 	public static CanvasItemMaterial GetLightOnlyMaterial()
 	{
-		if (_lightOnlyMaterial == null)
+		if (_lightOnlyMaterial == null || !GodotObject.IsInstanceValid(_lightOnlyMaterial))
 		{
 			_lightOnlyMaterial = new CanvasItemMaterial
 			{
@@ -163,7 +174,7 @@ public static class GameResourceCache
 		string key =
 			$"{Quantize(innerColor)}|{Quantize(midColor)}|{Mathf.RoundToInt(midOffset * 1000f)}|{size}|{Mathf.RoundToInt(resolvedFillTo.X * 1000f)},{Mathf.RoundToInt(resolvedFillTo.Y * 1000f)}";
 
-		if (_radialGlowTextures.TryGetValue(key, out var cached) && cached != null)
+		if (_radialGlowTextures.TryGetValue(key, out var cached) && cached != null && GodotObject.IsInstanceValid(cached))
 		{
 			return cached;
 		}
@@ -244,28 +255,45 @@ public static class GameResourceCache
 		return null;
 	}
 
-	public static void PlayPooledSound(SceneTree tree, AudioStream stream, string busName = "SFX", int maxVoicesPerBus = 14)
+	public static void PlayPooledSound(SceneTree tree, AudioStream stream, string busName = "SFX", int maxVoicesPerBus = 14, float pitchScale = 1.0f)
 	{
 		if (stream == null) return;
 		tree ??= Engine.GetMainLoop() as SceneTree;
 		if (tree?.Root == null) return;
 
-		if (_audioPoolHost == null || !GodotObject.IsInstanceValid(_audioPoolHost) || !_audioPoolHost.IsInsideTree())
+		string resolvedBus = (!string.IsNullOrEmpty(busName) && AudioServer.GetBusIndex(busName) >= 0) ? busName : "Master";
+
+		if (_audioPoolHost == null || !GodotObject.IsInstanceValid(_audioPoolHost))
 		{
-			_audioPoolHost = new Node
+			var existingHost = tree.Root.GetNodeOrNull("SoundPoolHost");
+			if (existingHost != null && GodotObject.IsInstanceValid(existingHost))
 			{
-				Name = "SoundPoolHost",
-				ProcessMode = Node.ProcessModeEnum.Always
-			};
-			tree.Root.AddChild(_audioPoolHost);
-			_audioPools.Clear();
-			_audioRoundRobin.Clear();
+				_audioPoolHost = existingHost;
+			}
+			else
+			{
+				_audioPoolHost = new Node
+				{
+					Name = "SoundPoolHost",
+					ProcessMode = Node.ProcessModeEnum.Always
+				};
+				if (tree.Root.IsNodeReady())
+				{
+					tree.Root.AddChild(_audioPoolHost);
+				}
+				else
+				{
+					tree.Root.CallDeferred(Node.MethodName.AddChild, _audioPoolHost);
+				}
+				_audioPools.Clear();
+				_audioRoundRobin.Clear();
+			}
 		}
 
-		if (!_audioPools.TryGetValue(busName, out var pool))
+		if (!_audioPools.TryGetValue(resolvedBus, out var pool))
 		{
 			pool = new List<AudioStreamPlayer>(maxVoicesPerBus);
-			_audioPools[busName] = pool;
+			_audioPools[resolvedBus] = pool;
 		}
 
 		AudioStreamPlayer chosen = null;
@@ -288,7 +316,7 @@ public static class GameResourceCache
 		{
 			chosen = new AudioStreamPlayer
 			{
-				Bus = busName
+				Bus = resolvedBus
 			};
 			_audioPoolHost.AddChild(chosen);
 			pool.Add(chosen);
@@ -296,17 +324,25 @@ public static class GameResourceCache
 
 		if (chosen == null && pool.Count > 0)
 		{
-			_audioRoundRobin.TryGetValue(busName, out int nextIdx);
+			_audioRoundRobin.TryGetValue(resolvedBus, out int nextIdx);
 			nextIdx %= pool.Count;
 			chosen = pool[nextIdx];
-			_audioRoundRobin[busName] = nextIdx + 1;
+			_audioRoundRobin[resolvedBus] = nextIdx + 1;
 		}
 
 		if (chosen != null)
 		{
-			chosen.Bus = busName;
+			chosen.Bus = resolvedBus;
 			chosen.Stream = stream;
-			chosen.Play();
+			chosen.PitchScale = Mathf.Clamp(pitchScale, 0.25f, 4.0f);
+			if (chosen.IsInsideTree())
+			{
+				chosen.Play();
+			}
+			else
+			{
+				chosen.CallDeferred(AudioStreamPlayer.MethodName.Play);
+			}
 		}
 	}
 

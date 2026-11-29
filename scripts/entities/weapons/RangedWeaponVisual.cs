@@ -6,13 +6,11 @@ public partial class RangedWeaponVisual : Node2D
 	[Export] public float OrientationOffset = 0.0f;
 	[Export] public bool UseSmartFlip = true;
 	
-	private Node2D _visualContainer;
 	private AnimatedSprite2D _ownerSprite;
 	private Node2D _ownerNode;
 
 	public override void _Ready()
 	{
-		_visualContainer = this; // Скрипт вешается на корень визуального префаба
 		// Ищем спрайт игрока/врага для синхронизации FlipH
 		Node p = GetParent();
 		while (p != null) {
@@ -27,11 +25,13 @@ public partial class RangedWeaponVisual : Node2D
 
 	public void UpdateOrientation(Vector2 targetPos, bool isAttacking)
 	{
+		bool ownerValid = _ownerNode != null && GodotObject.IsInstanceValid(_ownerNode);
+		bool ownerSpriteValid = _ownerSprite != null && GodotObject.IsInstanceValid(_ownerSprite);
 		// Рассчитываем направление от стабильного центра игрока, чтобы избежать осцилляции
-		Vector2 ownerPos = _ownerNode != null ? _ownerNode.GlobalPosition : GlobalPosition;
+		Vector2 ownerPos = ownerValid ? _ownerNode.GlobalPosition : GlobalPosition;
 		float angleToOwner = (targetPos - ownerPos).Angle();
 
-		bool currentFlip = _ownerSprite?.FlipH ?? false;
+		bool currentFlip = ownerSpriteValid && _ownerSprite.FlipH;
 		bool isLeft = currentFlip;
 
 		if (UseSmartFlip) {
@@ -46,7 +46,11 @@ public partial class RangedWeaponVisual : Node2D
 			s.Y = isLeft ? -Mathf.Abs(s.Y) : Mathf.Abs(s.Y);
 			Scale = s;
 
-			if (_ownerSprite != null) _ownerSprite.FlipH = isLeft;
+			bool isRemoteCoopEnemy = ownerValid && _ownerNode is Enemy
+				&& NetworkManager.Instance != null
+				&& NetworkManager.Instance.IsCoopSession
+				&& !NetworkManager.Instance.IsServerAuthority;
+			if (ownerSpriteValid && !isRemoteCoopEnemy) _ownerSprite.FlipH = isLeft;
 		}
 
 		// ПОВОРОТ: локальный офсет с учетом отзеркаливания

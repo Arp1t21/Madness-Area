@@ -5,46 +5,80 @@ public enum StatusEffectType { Stun, Slow, Root, Disarm, Burn, Bleed, Poison }
 
 public partial class StatusEffectManager : Node
 {
-	private CharacterBody2D _owner;
-	// Для каждого эффекта храним оставшееся время и силу (например, Slow 0.25 = -25% скорости)
-	private Dictionary<StatusEffectType, (float time, float strength)> _activeEffects =
-		new Dictionary<StatusEffectType, (float, float)>();
+	private struct EffectInstance
+	{
+		public float Time;
+		public float Strength;
+	}
+
+	// Храним независимые инстансы эффектов, чтобы слабый эффект не продлевал сильный бесконечно
+	private readonly Dictionary<StatusEffectType, List<EffectInstance>> _activeEffects =
+		new Dictionary<StatusEffectType, List<EffectInstance>>();
 
 	private readonly List<StatusEffectType> _keysBuffer = new List<StatusEffectType>();
 	private readonly List<StatusEffectType> _toRemoveBuffer = new List<StatusEffectType>();
 
-	public override void _Ready()
-	{
-		_owner = GetParent() as CharacterBody2D;
-	}
-
 	public void ApplyEffect(StatusEffectType type, float duration, float strength = 1.0f)
 	{
-		if (_activeEffects.ContainsKey(type))
+		if (duration <= 0.0f) return;
+
+		if (!_activeEffects.TryGetValue(type, out var list))
 		{
-			var existing = _activeEffects[type];
-			_activeEffects[type] = (Mathf.Max(existing.time, duration), Mathf.Max(existing.strength, strength));
+			list = new List<EffectInstance>(2);
+			_activeEffects[type] = list;
 		}
-		else
+
+		// Если уже есть инстанс с близкой силой — обновляем его длительность, иначе добавляем отдельный
+		for (int i = 0; i < list.Count; i++)
 		{
-			_activeEffects[type] = (duration, strength);
+			if (Mathf.Abs(list[i].Strength - strength) < 0.01f)
+			{
+				var inst = list[i];
+				inst.Time = Mathf.Max(inst.Time, duration);
+				list[i] = inst;
+				return;
+			}
 		}
+
+		// Убираем инстансы, полностью поглощённые новым (слабее или равны по силе и короче по времени)
+		for (int i = list.Count - 1; i >= 0; i--)
+		{
+			if (list[i].Strength <= strength && list[i].Time <= duration)
+			{
+				list.RemoveAt(i);
+			}
+		}
+
+		list.Add(new EffectInstance { Time = duration, Strength = strength });
 	}
 
-	public override void _Process(double delta)
+	public override void _PhysicsProcess(double delta)
 	{
 		if (_activeEffects.Count == 0) return;
 
+		float dt = (float)delta;
 		_toRemoveBuffer.Clear();
 		_keysBuffer.Clear();
 		_keysBuffer.AddRange(_activeEffects.Keys);
 
 		foreach (var type in _keysBuffer)
 		{
-			var effect = _activeEffects[type];
-			effect.time -= (float)delta;
-			_activeEffects[type] = effect;
-			if (effect.time <= 0)
+			var list = _activeEffects[type];
+			for (int i = list.Count - 1; i >= 0; i--)
+			{
+				var inst = list[i];
+				inst.Time -= dt;
+				if (inst.Time <= 0.0f)
+				{
+					list.RemoveAt(i);
+				}
+				else
+				{
+					list[i] = inst;
+				}
+			}
+
+			if (list.Count == 0)
 			{
 				_toRemoveBuffer.Add(type);
 			}
@@ -56,16 +90,29 @@ public partial class StatusEffectManager : Node
 		}
 	}
 
-	public bool HasEffect(StatusEffectType type) => _activeEffects.ContainsKey(type);
+	public bool HasEffect(StatusEffectType type) =>
+		_activeEffects.TryGetValue(type, out var list) && list.Count > 0;
 
 	public float GetEffectValue(StatusEffectType type)
 	{
-		return _activeEffects.ContainsKey(type) ? _activeEffects[type].time : 0f;
+		if (!_activeEffects.TryGetValue(type, out var list) || list.Count == 0) return 0f;
+		float maxTime = 0f;
+		for (int i = 0; i < list.Count; i++)
+		{
+			if (list[i].Time > maxTime) maxTime = list[i].Time;
+		}
+		return maxTime;
 	}
 
 	public float GetEffectStrength(StatusEffectType type)
 	{
-		return _activeEffects.ContainsKey(type) ? _activeEffects[type].strength : 0f;
+		if (!_activeEffects.TryGetValue(type, out var list) || list.Count == 0) return 0f;
+		float maxStrength = 0f;
+		for (int i = 0; i < list.Count; i++)
+		{
+			if (list[i].Strength > maxStrength) maxStrength = list[i].Strength;
+		}
+		return maxStrength;
 	}
 
 	public void ClearEffects()

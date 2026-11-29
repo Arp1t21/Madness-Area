@@ -35,6 +35,8 @@ public partial class CoopLobbyOverlay : Control
 	private string _localHero = "Knight";
 	private bool _localReady = false;
 
+	public CoopLobbyOverlay() : this(null) { }
+
 	public CoopLobbyOverlay(Action onClosed)
 	{
 		_onClosed = onClosed;
@@ -121,6 +123,7 @@ public partial class CoopLobbyOverlay : Control
 		{
 			NetworkManager.Instance.LobbyUpdated += RefreshUI;
 			NetworkManager.Instance.StatusMessage += OnStatusMessage;
+			NetworkManager.Instance.ConnectionSucceeded += RefreshUI;
 			NetworkManager.Instance.ConnectionFailed += RefreshUI;
 			NetworkManager.Instance.ServerDisconnected += RefreshUI;
 		}
@@ -135,6 +138,7 @@ public partial class CoopLobbyOverlay : Control
 		{
 			NetworkManager.Instance.LobbyUpdated -= RefreshUI;
 			NetworkManager.Instance.StatusMessage -= OnStatusMessage;
+			NetworkManager.Instance.ConnectionSucceeded -= RefreshUI;
 			NetworkManager.Instance.ConnectionFailed -= RefreshUI;
 			NetworkManager.Instance.ServerDisconnected -= RefreshUI;
 		}
@@ -363,7 +367,16 @@ public partial class CoopLobbyOverlay : Control
 	private void OnHostPressed()
 	{
 		SaveCoopNameSetting();
-		int port = ParsePort(_portHostInput.Text);
+		if (NetworkManager.Instance == null)
+		{
+			OnStatusMessage("Network manager unavailable.");
+			return;
+		}
+		if (!TryParsePort(_portHostInput.Text, out int port))
+		{
+			OnStatusMessage($"Invalid port. Enter a number between 1024 and 65535 (default {NetworkManager.DefaultPort}).");
+			return;
+		}
 		string name = _nameInput.Text;
 		_localReady = true;
 		Error err = NetworkManager.Instance.HostGame(port, name, _localHero);
@@ -376,7 +389,16 @@ public partial class CoopLobbyOverlay : Control
 	private void OnJoinPressed()
 	{
 		SaveCoopNameSetting();
-		int port = ParsePort(_portJoinInput.Text);
+		if (NetworkManager.Instance == null)
+		{
+			OnStatusMessage("Network manager unavailable.");
+			return;
+		}
+		if (!TryParsePort(_portJoinInput.Text, out int port))
+		{
+			OnStatusMessage($"Invalid port. Enter a number between 1024 and 65535 (default {NetworkManager.DefaultPort}).");
+			return;
+		}
 		string ip = _ipJoinInput.Text;
 		string name = _nameInput.Text;
 		_localReady = false;
@@ -406,6 +428,7 @@ public partial class CoopLobbyOverlay : Control
 	{
 		var nm = NetworkManager.Instance;
 		if (nm == null || !nm.IsCoopSession) return;
+		if (nm.ConnectionState != NetworkManager.SessionConnectionState.Connected) return;
 
 		if (nm.IsHost)
 		{
@@ -418,8 +441,9 @@ public partial class CoopLobbyOverlay : Control
 		}
 		else
 		{
-			_localReady = !_localReady;
-			nm.SetLocalReady(_localReady);
+			bool nextReady = !_localReady;
+			_localReady = nextReady;
+			nm.SetLocalReady(nextReady);
 			RefreshUI();
 		}
 	}
@@ -432,11 +456,33 @@ public partial class CoopLobbyOverlay : Control
 		}
 	}
 
+	private static string GetPrimaryLanIp()
+	{
+		foreach (string addr in IP.GetLocalAddresses())
+		{
+			if (string.IsNullOrEmpty(addr) || addr.Contains(':')) continue;
+			if (addr == "127.0.0.1" || addr.StartsWith("169.254.", StringComparison.Ordinal)) continue;
+			return addr;
+		}
+		return "127.0.0.1";
+	}
+
 	private void RefreshUI()
 	{
 		var nm = NetworkManager.Instance;
 		bool inSession = nm != null && nm.IsCoopSession;
 		bool isHost = nm != null && nm.IsHost;
+		bool isConnecting = inSession && nm.ConnectionState == NetworkManager.SessionConnectionState.Connecting;
+		bool isConnected = inSession && nm.ConnectionState == NetworkManager.SessionConnectionState.Connected;
+
+		if (isConnected && !isHost)
+		{
+			var me = nm.GetLobbyPlayer(nm.LocalPeerId);
+			if (me != null)
+			{
+				_localReady = me.IsReady;
+			}
+		}
 
 		if (IsInstanceValid(_connectSection)) _connectSection.Visible = !inSession;
 		if (IsInstanceValid(_sessionSection)) _sessionSection.Visible = inSession;
@@ -445,8 +491,8 @@ public partial class CoopLobbyOverlay : Control
 		if (inSession && IsInstanceValid(_sessionHeaderLabel))
 		{
 			_sessionHeaderLabel.Text = isHost
-				? $"HOSTING LOBBY (PORT {ParsePort(_portHostInput.Text)})"
-				: "CONNECTED TO HOST";
+				? $"HOSTING {GetPrimaryLanIp()}:{ParsePort(_portHostInput.Text)}"
+				: (isConnecting ? "CONNECTING TO HOST..." : "CONNECTED TO HOST");
 		}
 
 		RefreshHeroButtons();
@@ -463,7 +509,13 @@ public partial class CoopLobbyOverlay : Control
 				DungeonVisuals.StyleButton(_actionBtn, DungeonVisuals.Emerald, _titleFont, 25, 5,
 					canStart ? new Color(0.06f, 0.18f, 0.10f, 0.98f) : DungeonVisuals.ObsidianDeep);
 			}
-			else if (inSession)
+			else if (isConnecting)
+			{
+				_actionBtn.Disabled = true;
+				_actionBtn.Text = "CONNECTING...";
+				DungeonVisuals.StyleButton(_actionBtn, DungeonVisuals.IronBorder, _titleFont, 22, 5, DungeonVisuals.ObsidianDeep);
+			}
+			else if (isConnected)
 			{
 				_actionBtn.Disabled = false;
 				_actionBtn.Text = _localReady ? "READY (CLICK TO CANCEL)" : "MARK READY";
@@ -568,10 +620,25 @@ public partial class CoopLobbyOverlay : Control
 		return DungeonVisuals.BrassGold;
 	}
 
+	private static bool TryParsePort(string text, out int port)
+	{
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			port = NetworkManager.DefaultPort;
+			return true;
+		}
+		if (int.TryParse(text.Trim(), out int p) && p >= 1024 && p <= 65535)
+		{
+			port = p;
+			return true;
+		}
+		port = NetworkManager.DefaultPort;
+		return false;
+	}
+
 	private static int ParsePort(string text)
 	{
-		if (int.TryParse(text, out int p) && p >= 1024 && p <= 65535) return p;
-		return NetworkManager.DefaultPort;
+		return TryParsePort(text, out int p) ? p : NetworkManager.DefaultPort;
 	}
 
 	private void CloseOverlay()
@@ -586,6 +653,12 @@ public partial class CoopLobbyOverlay : Control
 	{
 		if (@event.IsActionPressed("ui_cancel"))
 		{
+			if (GetViewport()?.GuiGetFocusOwner() is LineEdit focusedEdit)
+			{
+				focusedEdit.ReleaseFocus();
+				GetViewport().SetInputAsHandled();
+				return;
+			}
 			CloseOverlay();
 			GetViewport().SetInputAsHandled();
 		}

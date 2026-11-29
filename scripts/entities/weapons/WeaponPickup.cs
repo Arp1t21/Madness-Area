@@ -26,6 +26,11 @@ public partial class WeaponPickup : Node2D, IInteractable
 		return WeaponToGive != null && GlobalPosition.DistanceTo(worldMousePos) <= 10.0f;
 	}
 
+	private static readonly System.Collections.Generic.Dictionary<string, (Texture2D tex, Vector2 scale)> _pickupSpriteCache =
+		new System.Collections.Generic.Dictionary<string, (Texture2D, Vector2)>(StringComparer.OrdinalIgnoreCase);
+
+	public static void ClearSpriteCache() => _pickupSpriteCache.Clear();
+
 	public override void _Ready()
 	{
 		Scale = Vector2.One;
@@ -37,7 +42,7 @@ public partial class WeaponPickup : Node2D, IInteractable
 			string wName = WeaponToGive != null && !string.IsNullOrEmpty(WeaponToGive.WeaponName)
 				? WeaponToGive.WeaponName
 				: "Weapon";
-			_nameLabel.Text = $"[E] {wName}";
+			_nameLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] {wName}";
 			DungeonVisuals.StyleWorldPromptLabel(_nameLabel, DungeonVisuals.ArcaneCyan, -22.0f);
 			_nameLabel.Visible = false;
 		}
@@ -51,24 +56,43 @@ public partial class WeaponPickup : Node2D, IInteractable
 		_pickupArea.BodyEntered += OnBodyEntered;
 		_pickupArea.BodyExited += OnBodyExited;
 
-		if (WeaponToGive != null) {
-			// АВТОМАТИЧЕСКАЯ ИКОНКА: Вытаскиваем текстуру из префаба оружия
-			if (WeaponToGive.WeaponVisualPrefab != null) {
+		if (WeaponToGive != null && WeaponToGive.WeaponVisualPrefab != null)
+		{
+			string cacheKey = WeaponToGive.WeaponVisualPrefab.ResourcePath ?? WeaponToGive.GetEffectiveResourcePath() ?? "";
+			Texture2D resolvedTex = null;
+			Vector2 resolvedScale = Vector2.One;
+
+			if (!string.IsNullOrEmpty(cacheKey) && _pickupSpriteCache.TryGetValue(cacheKey, out var cached) && GodotObject.IsInstanceValid(cached.tex))
+			{
+				resolvedTex = cached.tex;
+				resolvedScale = cached.scale;
+			}
+			else
+			{
 				var instance = WeaponToGive.WeaponVisualPrefab.Instantiate();
-
-				// Ищем спрайт рекурсивно
 				Sprite2D weaponSprite = FindSpriteRecursive(instance);
-
-				if (weaponSprite != null) {
-					_groundSprite = GetNodeOrNull<Sprite2D>("Sprite2D");
-					if (_groundSprite != null) {
-						_groundSprite.Texture = weaponSprite.Texture;
-						_groundSprite.Scale = weaponSprite.Scale;
-						_groundSprite.Visible = true;
-						_groundSpriteBasePos = _groundSprite.Position;
+				if (weaponSprite != null)
+				{
+					resolvedTex = weaponSprite.Texture;
+					resolvedScale = weaponSprite.Scale;
+					if (!string.IsNullOrEmpty(cacheKey) && resolvedTex != null)
+					{
+						_pickupSpriteCache[cacheKey] = (resolvedTex, resolvedScale);
 					}
 				}
-				instance.Free(); // Сразу освобождаем временный экземпляр вне дерева сцены
+				instance.Free();
+			}
+
+			if (resolvedTex != null)
+			{
+				_groundSprite = GetNodeOrNull<Sprite2D>("Sprite2D");
+				if (_groundSprite != null)
+				{
+					_groundSprite.Texture = resolvedTex;
+					_groundSprite.Scale = resolvedScale;
+					_groundSprite.Visible = true;
+					_groundSpriteBasePos = _groundSprite.Position;
+				}
 			}
 		}
 
@@ -136,6 +160,7 @@ public partial class WeaponPickup : Node2D, IInteractable
 		}
 
 		if (emptySlotIndex != -1) {
+			player.WeaponSlots[emptySlotIndex].ResetAmmoForNewWeapon();
 			player.WeaponSlots[emptySlotIndex].CurrentWeapon = WeaponToGive;
 			player.SelectSlot(emptySlotIndex); // Сразу берем в руки
 			GD.Print($"Подобрано оружие: {WeaponToGive.WeaponName} в слот {emptySlotIndex + 1}");
@@ -148,11 +173,12 @@ public partial class WeaponPickup : Node2D, IInteractable
 			if (activeIndex >= 0 && activeIndex < player.WeaponSlots.Count) {
 				WeaponData oldWeapon = player.WeaponSlots[activeIndex].CurrentWeapon;
 				
-				// 1. Устанавливаем новое оружие в этот слот
-				player.WeaponSlots[activeIndex].CurrentWeapon = WeaponToGive;
-				
-				// 2. Деактивируем старое состояние
+				// 1. Деактивируем старое состояние и сбрасываем магазин под новое оружие
 				player.WeaponSlots[activeIndex].Deactivate();
+				player.WeaponSlots[activeIndex].ResetAmmoForNewWeapon();
+				
+				// 2. Устанавливаем новое оружие в этот слот
+				player.WeaponSlots[activeIndex].CurrentWeapon = WeaponToGive;
 				
 				// 3. Вызываем SelectSlot, который активирует новое оружие
 				player.SelectSlot(activeIndex);
@@ -196,7 +222,7 @@ public partial class WeaponPickup : Node2D, IInteractable
 		{
 			if (show && WeaponToGive != null && !string.IsNullOrEmpty(WeaponToGive.WeaponName))
 			{
-				_nameLabel.Text = $"[E] {WeaponToGive.WeaponName}";
+				_nameLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] {WeaponToGive.WeaponName}";
 			}
 			_nameLabel.Visible = show && !_consumed;
 		}
@@ -236,7 +262,11 @@ public partial class WeaponPickup : Node2D, IInteractable
 
 	private void SetPlayerInRange(Player player, bool inRange)
 	{
-		if (IsCoopSession && (player == null || !player.IsLocalPlayer || player.IsDead))
+		if (IsCoopSession && (player == null || !player.IsLocalPlayer))
+		{
+			return;
+		}
+		if (inRange && (player == null || player.IsDead))
 		{
 			return;
 		}
@@ -267,6 +297,7 @@ public partial class WeaponPickup : Node2D, IInteractable
 		if (_consumed || WeaponToGive == null) return;
 		Player target = NetworkManager.GetPlayerByPeerId(GetTree(), peerId);
 		if (target == null || target.IsDead || target.WeaponSlots.Count == 0) return;
+		if (target.GlobalPosition.DistanceTo(GlobalPosition) > 64.0f) return;
 
 		int emptySlotIndex = -1;
 		for (int i = 0; i < target.WeaponSlots.Count; i++)
@@ -282,9 +313,13 @@ public partial class WeaponPickup : Node2D, IInteractable
 			? emptySlotIndex
 			: Mathf.Clamp(preferredActiveSlot, 0, target.WeaponSlots.Count - 1);
 
-		string oldWeaponPath = emptySlotIndex == -1
-			? (target.WeaponSlots[targetSlot]?.CurrentWeapon?.GetEffectiveResourcePath() ?? "")
-			: "";
+		WeaponData oldWeapon = emptySlotIndex == -1
+			? target.WeaponSlots[targetSlot]?.CurrentWeapon
+			: null;
+		string oldWeaponPath = oldWeapon?.GetEffectiveResourcePath() ?? "";
+		string[] oldWeaponUpgrades = (oldWeapon?.AppliedUpgrades != null && oldWeapon.AppliedUpgrades.Count > 0)
+			? oldWeapon.AppliedUpgrades.ToArray()
+			: Array.Empty<string>();
 
 		_consumed = true;
 		Vector2 dropPos = target.GlobalPosition;
@@ -292,7 +327,7 @@ public partial class WeaponPickup : Node2D, IInteractable
 
 		if (!string.IsNullOrEmpty(oldWeaponPath))
 		{
-			(GetTree().GetFirstNodeInGroup("Level") as Level)?.SpawnWeaponPickupAt(dropPos, oldWeaponPath);
+			(GetTree().GetFirstNodeInGroup("Level") as Level)?.SpawnWeaponPickupAt(dropPos, oldWeaponPath, oldWeaponUpgrades);
 		}
 	}
 
@@ -308,13 +343,10 @@ public partial class WeaponPickup : Node2D, IInteractable
 		Player target = NetworkManager.GetPlayerByPeerId(GetTree(), peerId);
 		if (target != null && WeaponToGive != null && slotIndex >= 0 && slotIndex < target.WeaponSlots.Count)
 		{
-			if (target.WeaponSlots[slotIndex].CurrentWeapon != null)
-			{
-				target.WeaponSlots[slotIndex].Deactivate();
-			}
+			target.WeaponSlots[slotIndex].Deactivate();
+			target.WeaponSlots[slotIndex].ResetAmmoForNewWeapon();
 			target.WeaponSlots[slotIndex].CurrentWeapon = WeaponToGive;
 			target.SelectSlot(slotIndex);
-			target.WeaponSlots[slotIndex].ApplyWeaponSettings();
 			target.UnregisterInteractable(this);
 		}
 

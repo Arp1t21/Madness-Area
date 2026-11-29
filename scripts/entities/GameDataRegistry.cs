@@ -85,6 +85,20 @@ public static class GameDataRegistry
 	public static readonly Dictionary<string, EnemyBaseSnapshot> InitialEnemyStats = new Dictionary<string, EnemyBaseSnapshot>(StringComparer.OrdinalIgnoreCase);
 	public static readonly Dictionary<string, PlayerBaseSnapshot> InitialPlayerStats = new Dictionary<string, PlayerBaseSnapshot>(StringComparer.OrdinalIgnoreCase);
 
+	// Immutable first-load fallbacks so exported binary PCKs (where raw .tres text is absent) can still restore clean base stats.
+	private static readonly Dictionary<string, SavedWeaponStats> ExportedWeaponFallbacks = new Dictionary<string, SavedWeaponStats>(StringComparer.OrdinalIgnoreCase);
+	private static readonly Dictionary<string, Color> ExportedWeaponLaserColors = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase);
+	private static readonly Dictionary<string, EnemyBaseSnapshot> ExportedEnemyFallbacks = new Dictionary<string, EnemyBaseSnapshot>(StringComparer.OrdinalIgnoreCase);
+	private static readonly Dictionary<string, PlayerBaseSnapshot> ExportedPlayerFallbacks = new Dictionary<string, PlayerBaseSnapshot>(StringComparer.OrdinalIgnoreCase);
+
+	public static void ClearCaches()
+	{
+		CachedWeapons.Clear();
+		CachedEnemies.Clear();
+		CachedPlayers.Clear();
+		_hasVerifiedAtStartup = false;
+	}
+
 	public static void EnsureVerifiedAtStartup()
 	{
 		if (_hasVerifiedAtStartup) return;
@@ -209,10 +223,47 @@ public static class GameDataRegistry
 	private static bool GetBool(Dictionary<string, string> p, string key, bool fallback) =>
 		p.TryGetValue(key, out string raw) && GameLogic.TryParseTresBool(raw, out bool val) ? val : fallback;
 
+	private static bool TryParseTresColor(string rawValue, out Color color)
+	{
+		color = Colors.White;
+		if (string.IsNullOrEmpty(rawValue)) return false;
+		string trimmed = rawValue.Trim();
+		if (!trimmed.StartsWith("Color(", StringComparison.OrdinalIgnoreCase) || !trimmed.EndsWith(")", StringComparison.Ordinal))
+		{
+			return false;
+		}
+		string[] parts = trimmed[6..^1].Split(',');
+		if (parts.Length < 3) return false;
+		if (!GameLogic.TryParseTresFloat(parts[0].Trim(), out float r) ||
+			!GameLogic.TryParseTresFloat(parts[1].Trim(), out float g) ||
+			!GameLogic.TryParseTresFloat(parts[2].Trim(), out float b))
+		{
+			return false;
+		}
+		float a = 1.0f;
+		if (parts.Length >= 4 && !GameLogic.TryParseTresFloat(parts[3].Trim(), out a))
+		{
+			return false;
+		}
+		color = new Color(r, g, b, a);
+		return true;
+	}
+
+	private static Color GetColor(Dictionary<string, string> p, string key, Color fallback) =>
+		p.TryGetValue(key, out string raw) && TryParseTresColor(raw, out Color val) ? val : fallback;
+
 	private static void RegisterWeapon(string path, bool forceReload)
 	{
 		var w = GetOrLoadCached(path, CachedWeapons);
 		if (w == null) return;
+
+		if (!ExportedWeaponFallbacks.ContainsKey(path))
+		{
+			var snap = SaveManager.CaptureWeaponStats(w);
+			snap.AppliedUpgrades = null;
+			ExportedWeaponFallbacks[path] = snap;
+			ExportedWeaponLaserColors[path] = w.LaserColor;
+		}
 
 		if (forceReload)
 		{
@@ -239,7 +290,26 @@ public static class GameDataRegistry
 				w.ReloadTime = GetFloat(props, "ReloadTime", 1.5f);
 				w.IsContinuousLaser = GetBool(props, "IsContinuousLaser", false);
 				w.SplashRadius = GetFloat(props, "SplashRadius", 26.0f);
+				w.LaserColor = GetColor(props, "LaserColor", ExportedWeaponLaserColors.TryGetValue(path, out var lc) ? lc : new Color(0.25f, 0.92f, 1.0f, 1.0f));
 			}
+			else if (ExportedWeaponFallbacks.TryGetValue(path, out var fallback))
+			{
+				w.Damage = fallback.Damage;
+				w.AttackCooldown = fallback.AttackCooldown;
+				w.MaxAmmo = fallback.MaxAmmo;
+				w.ReloadTime = fallback.ReloadTime;
+				w.ManaCost = fallback.ManaCost;
+				w.KnockbackForce = fallback.KnockbackForce;
+				if (fallback.BulletCount.HasValue) w.BulletCount = fallback.BulletCount.Value;
+				if (fallback.Spread.HasValue) w.Spread = fallback.Spread.Value;
+				if (fallback.BulletSpeed.HasValue) w.BulletSpeed = fallback.BulletSpeed.Value;
+				if (fallback.IsPiercing.HasValue) w.IsPiercing = fallback.IsPiercing.Value;
+				if (fallback.AllowMultiHit.HasValue) w.AllowMultiHit = fallback.AllowMultiHit.Value;
+				if (fallback.IsContinuousLaser.HasValue) w.IsContinuousLaser = fallback.IsContinuousLaser.Value;
+				if (fallback.SplashRadius.HasValue) w.SplashRadius = fallback.SplashRadius.Value;
+				if (ExportedWeaponLaserColors.TryGetValue(path, out var lc)) w.LaserColor = lc;
+			}
+			w.AppliedUpgrades?.Clear();
 		}
 
 		var stats = SaveManager.CaptureWeaponStats(w);
@@ -251,6 +321,13 @@ public static class GameDataRegistry
 	{
 		var e = GetOrLoadCached(path, CachedEnemies);
 		if (e == null) return;
+
+		if (!ExportedEnemyFallbacks.ContainsKey(path))
+		{
+			ExportedEnemyFallbacks[path] = new EnemyBaseSnapshot(
+				e.MaxHealth, e.Speed, e.Damage, e.AttackRange, e.PreAttackDelay,
+				e.StopDuration, e.MeleeResistance, e.RangedResistance, e.EffectResistance);
+		}
 
 		if (forceReload)
 		{
@@ -270,6 +347,20 @@ public static class GameDataRegistry
 				e.CoinDropChance = GetFloat(props, "CoinDropChance", 0.2f);
 				e.ManaCrystalDropChance = GetFloat(props, "ManaCrystalDropChance", 0.1f);
 				e.IsRanged = GetBool(props, "IsRanged", false);
+				e.DamageNumberColor = GetColor(props, "DamageNumberColor", e.DamageNumberColor);
+				e.FlashColor = GetColor(props, "FlashColor", e.FlashColor);
+			}
+			else if (ExportedEnemyFallbacks.TryGetValue(path, out var fb))
+			{
+				e.MaxHealth = fb.MaxHealth;
+				e.Speed = fb.Speed;
+				e.Damage = fb.Damage;
+				e.AttackRange = fb.AttackRange;
+				e.PreAttackDelay = fb.PreAttackDelay;
+				e.StopDuration = fb.StopDuration;
+				e.MeleeResistance = fb.MeleeResistance;
+				e.RangedResistance = fb.RangedResistance;
+				e.EffectResistance = fb.EffectResistance;
 			}
 		}
 
@@ -290,6 +381,13 @@ public static class GameDataRegistry
 		var p = GetOrLoadCached(path, CachedPlayers);
 		if (p == null) return;
 
+		if (!ExportedPlayerFallbacks.ContainsKey(path))
+		{
+			ExportedPlayerFallbacks[path] = new PlayerBaseSnapshot(
+				p.MaxHealth, p.MaxMana, p.HealthRegen, p.ManaRegen, p.WalkSpeed,
+				p.RunMultiplier, p.MeleeResistance, p.RangedResistance, p.EffectResistance);
+		}
+
 		if (forceReload)
 		{
 			var props = TryReadTresProperties(path);
@@ -306,6 +404,18 @@ public static class GameDataRegistry
 				p.MeleeResistance = GetFloat(props, "MeleeResistance", 0.0f);
 				p.RangedResistance = GetFloat(props, "RangedResistance", 0.0f);
 				p.EffectResistance = GetFloat(props, "EffectResistance", 0.0f);
+			}
+			else if (ExportedPlayerFallbacks.TryGetValue(path, out var fb))
+			{
+				p.MaxHealth = fb.MaxHealth;
+				p.MaxMana = fb.MaxMana;
+				p.HealthRegen = fb.HealthRegen;
+				p.ManaRegen = fb.ManaRegen;
+				p.WalkSpeed = fb.WalkSpeed;
+				p.RunMultiplier = fb.RunMultiplier;
+				p.MeleeResistance = fb.MeleeResistance;
+				p.RangedResistance = fb.RangedResistance;
+				p.EffectResistance = fb.EffectResistance;
 			}
 		}
 

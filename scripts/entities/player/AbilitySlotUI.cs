@@ -14,6 +14,8 @@ public partial class AbilitySlotUI : Control
 	private AbilityCircle _circle;
 	private Button _upgradeButton;
 
+	public AbilitySlotUI() : this(1, null) { }
+
 	public AbilitySlotUI(int abilityId, HUD hud)
 	{
 		_abilityId = abilityId;
@@ -77,14 +79,15 @@ public partial class AbilitySlotUI : Control
 
 		float cooldown = _abilityId == 1 ? _player.FireballCooldownTimer : _player.ShieldCooldownTimer;
 		bool isActive = (_abilityId == 2 && _player.IsShieldActive) || cooldown > 0.0f;
-		string currentBind = _abilityId == 1
-			? (SettingsManager.KeyBinds.TryGetValue("ability_1", out var k1) ? k1.ToString() : "Q")
-			: (SettingsManager.KeyBinds.TryGetValue("ability_2", out var k2) ? k2.ToString() : "V");
+		string bindAction = _abilityId == 1 ? "ability_1" : "ability_2";
+		Key currentKey = SettingsManager.KeyBinds.TryGetValue(bindAction, out var k)
+			? k
+			: (_abilityId == 1 ? Key.Q : Key.V);
 
-		if (isActive || currentLevel != _lastLevel || _lastBindText != currentBind || _wasActiveLastFrame)
+		if (isActive || currentLevel != _lastLevel || _lastBindKey != currentKey || _wasActiveLastFrame)
 		{
 			_lastLevel = currentLevel;
-			_lastBindText = currentBind;
+			_lastBindKey = currentKey;
 			_wasActiveLastFrame = isActive;
 			_circle.QueueRedraw();
 		}
@@ -110,7 +113,7 @@ public partial class AbilitySlotUI : Control
 		if (player == null) return "";
 		int lvl = _abilityId == 1 ? player.Ability1Level : player.Ability2Level;
 		string bindKey = _abilityId == 1 ? "ability_1" : "ability_2";
-		string keyText = SettingsManager.KeyBinds.TryGetValue(bindKey, out var k) ? k.ToString() : (_abilityId == 1 ? "Q" : "V");
+		string keyText = SettingsManager.GetActionKeyLabel(bindKey, _abilityId == 1 ? "Q" : "V");
 
 		if (_abilityId == 1)
 		{
@@ -118,12 +121,14 @@ public partial class AbilitySlotUI : Control
 			float dmg = (player.FireballBaseDamage + (curLvl - 1) * player.FireballDamagePerLevel) * player.WeaponDamageMultiplier * player.Ability1DamageMultiplier;
 			float radius = 45.0f * Mathf.Clamp(player.Ability1RadiusMultiplier, 1.0f, 2.5f);
 			float cd = player.GetAbility1CooldownMax();
+			float mp = player.CharacterAbilities?.Ability1ManaCost ?? 20.0f;
+			string name = (player.CharacterAbilities?.Ability1Name ?? "FIREBALL").ToUpperInvariant();
 			string status = lvl <= 0 ? "LOCKED" : $"LVL {lvl}/{GameLogic.MaxAbilityLevel}";
 			string nextLine = lvl <= 0
 				? (player.SkillPoints > 0 ? "CLICK [▲] TO UNLOCK" : "EARN SKILL POINT TO UNLOCK")
 				: (lvl < GameLogic.MaxAbilityLevel ? $"NEXT LVL: +{(int)(player.FireballDamagePerLevel * player.WeaponDamageMultiplier * player.Ability1DamageMultiplier)} DMG" : "MAX LEVEL REACHED");
-			return $"[{keyText}] FIREBALL ({status})\n" +
-				   $"DMG: {dmg:0} AOE (R:{radius:0})   MP: 20   CD: {cd:0.#}s\n" +
+			return $"[{keyText}] {name} ({status})\n" +
+				   $"DMG: {dmg:0} AOE (R:{radius:0})   MP: {mp:0}   CD: {cd:0.#}s\n" +
 				   nextLine;
 		}
 		else
@@ -134,23 +139,25 @@ public partial class AbilitySlotUI : Control
 			float pulse = (4.0f + curLvl * 3.0f) * player.WeaponDamageMultiplier * player.Ability2DamageMultiplier;
 			float radius = 52.0f * Mathf.Clamp(player.Ability2RadiusMultiplier, 1.0f, 2.5f) * (player.HasRelic(GameLogic.RelicFrostAegis) ? 1.25f : 1.0f);
 			float cd = player.GetAbility2CooldownMax();
+			float mp = player.CharacterAbilities?.Ability2ManaCost ?? 15.0f;
+			string name = (player.CharacterAbilities?.Ability2Name ?? "AEGIS DASH").ToUpperInvariant();
 			string status = lvl <= 0 ? "LOCKED" : $"LVL {lvl}/{GameLogic.MaxAbilityLevel}";
 			string nextLine = lvl <= 0
 				? (player.SkillPoints > 0 ? "CLICK [▲] TO UNLOCK" : "EARN SKILL POINT TO UNLOCK")
 				: (lvl < GameLogic.MaxAbilityLevel ? "NEXT: +5% DEF, +0.7s SHIELD" : "MAX LEVEL REACHED");
-			return $"[{keyText}] AEGIS DASH ({status})\n" +
+			return $"[{keyText}] {name} ({status})\n" +
 				   $"PASSIVE: -{pasRes}% DMG  SHIELD: {dur:0.0}s\n" +
-				   $"PULSE: {pulse:0} DMG (R:{radius:0})   MP: 15   CD: {cd:0.#}s\n" +
+				   $"PULSE: {pulse:0} DMG (R:{radius:0})   MP: {mp:0}   CD: {cd:0.#}s\n" +
 				   nextLine;
 		}
 	}
 
-	private string _lastBindText = "";
+	private Key _lastBindKey = Key.None;
 	private bool _wasActiveLastFrame = false;
 
 	private void OnUpgradePressed()
 	{
-		if (_player == null || _player.SkillPoints <= 0) return;
+		if (!GodotObject.IsInstanceValid(_player) || _player.IsDead || _player.SkillPoints <= 0) return;
 
 		int currentLevel = _abilityId == 1 ? _player.Ability1Level : _player.Ability2Level;
 		if (!GameLogic.CanUpgradeAbility(currentLevel)) return;
@@ -168,7 +175,10 @@ public partial class AbilitySlotUI : Control
 		}
 
 		_player.BroadcastCoopBuildSync();
-		_hud.UpdateAbilitiesUI();
+		if (GodotObject.IsInstanceValid(_hud))
+		{
+			_hud.UpdateAbilitiesUI();
+		}
 	}
 }
 
@@ -177,6 +187,37 @@ public partial class AbilityCircle : Control
 	private int _abilityId;
 	private AbilitySlotUI _slotUI;
 	private Player _player;
+
+	private static readonly Vector2[] OuterFlamePts = BuildScaledPoly(new[]
+	{
+		new Vector2(23.0f, 9.2f), new Vector2(29.1f, 15.7f), new Vector2(31.8f, 23.4f),
+		new Vector2(28.4f, 31.0f), new Vector2(17.6f, 31.0f), new Vector2(14.2f, 23.4f), new Vector2(16.9f, 15.7f)
+	});
+	private static readonly Vector2[] MidFlamePts = BuildScaledPoly(new[]
+	{
+		new Vector2(23.0f, 13.4f), new Vector2(27.8f, 20.3f), new Vector2(26.5f, 29.1f),
+		new Vector2(19.5f, 29.1f), new Vector2(18.2f, 20.3f)
+	});
+	private static readonly Vector2[] ShieldOuterPts = BuildScaledPoly(new[]
+	{
+		new Vector2(23.0f, 10.0f), new Vector2(32.2f, 12.6f), new Vector2(31.4f, 22.6f),
+		new Vector2(23.0f, 32.2f), new Vector2(14.6f, 22.6f), new Vector2(13.8f, 12.6f)
+	});
+	private static readonly Vector2[] ShieldOutlinePts = new[]
+	{
+		ShieldOuterPts[0], ShieldOuterPts[1], ShieldOuterPts[2], ShieldOuterPts[3], ShieldOuterPts[4], ShieldOuterPts[5], ShieldOuterPts[0]
+	};
+
+	private readonly List<Vector2> _cdVertices = new List<Vector2>(28);
+
+	private static Vector2[] BuildScaledPoly(Vector2[] raw)
+	{
+		var res = new Vector2[raw.Length];
+		for (int i = 0; i < raw.Length; i++) res[i] = raw[i] * AbilitySlotUI.UiScale;
+		return res;
+	}
+
+	public AbilityCircle() : this(1, null) { }
 
 	public AbilityCircle(int abilityId, AbilitySlotUI slotUI)
 	{
@@ -242,59 +283,24 @@ public partial class AbilityCircle : Control
 		// 3. Детализированные эмблемы способностей
 		if (_abilityId == 1)
 		{
-			// Многослойное пламя огненного шара
-			Vector2[] outerFlame = new Vector2[]
-			{
-				new Vector2(23.0f, 9.2f) * s,
-				new Vector2(29.1f, 15.7f) * s,
-				new Vector2(31.8f, 23.4f) * s,
-				new Vector2(28.4f, 31.0f) * s,
-				new Vector2(17.6f, 31.0f) * s,
-				new Vector2(14.2f, 23.4f) * s,
-				new Vector2(16.9f, 15.7f) * s,
-			};
 			Color outerColor = isUnlocked ? new Color(0.98f, 0.38f, 0.08f) : new Color(0.38f, 0.36f, 0.38f);
-			DrawColoredPolygon(outerFlame, outerColor);
+			DrawColoredPolygon(OuterFlamePts, outerColor);
 
 			if (isUnlocked)
 			{
-				Vector2[] midFlame = new Vector2[]
-				{
-					new Vector2(23.0f, 13.4f) * s,
-					new Vector2(27.8f, 20.3f) * s,
-					new Vector2(26.5f, 29.1f) * s,
-					new Vector2(19.5f, 29.1f) * s,
-					new Vector2(18.2f, 20.3f) * s,
-				};
-				DrawColoredPolygon(midFlame, new Color(1.0f, 0.72f, 0.18f));
-
+				DrawColoredPolygon(MidFlamePts, new Color(1.0f, 0.72f, 0.18f));
 				DrawCircle(new Vector2(23.0f, 24.9f) * s, 3.4f * s, new Color(1.0f, 0.96f, 0.72f));
 				DrawCircle(new Vector2(17.2f, 14.6f) * s, 1.5f * s, new Color(1.0f, 0.75f, 0.30f, 0.85f));
 			}
 		}
 		else
 		{
-			// Щит Эгиды с руническим крестом
-			Vector2[] shieldOuter = new Vector2[]
-			{
-				new Vector2(23.0f, 10.0f) * s,
-				new Vector2(32.2f, 12.6f) * s,
-				new Vector2(31.4f, 22.6f) * s,
-				new Vector2(23.0f, 32.2f) * s,
-				new Vector2(14.6f, 22.6f) * s,
-				new Vector2(13.8f, 12.6f) * s,
-			};
 			Color shieldColor = isUnlocked ? new Color(0.16f, 0.52f, 0.90f) : new Color(0.35f, 0.38f, 0.44f);
-			DrawColoredPolygon(shieldOuter, shieldColor);
+			DrawColoredPolygon(ShieldOuterPts, shieldColor);
 
 			if (isUnlocked)
 			{
-				Vector2[] outlinePts = new Vector2[]
-				{
-					shieldOuter[0], shieldOuter[1], shieldOuter[2], shieldOuter[3], shieldOuter[4], shieldOuter[5], shieldOuter[0]
-				};
-				DrawPolyline(outlinePts, new Color(0.65f, 0.92f, 1.0f), 1.9f * s, false);
-				// Внутренний светящийся крест
+				DrawPolyline(ShieldOutlinePts, new Color(0.65f, 0.92f, 1.0f), 1.9f * s, false);
 				DrawLine(new Vector2(23.0f, 13.8f) * s, new Vector2(23.0f, 28.4f) * s, new Color(0.82f, 0.97f, 1.0f), 2.6f * s);
 				DrawLine(new Vector2(16.9f, 19.5f) * s, new Vector2(29.1f, 19.5f) * s, new Color(0.82f, 0.97f, 1.0f), 2.6f * s);
 			}
@@ -317,41 +323,29 @@ public partial class AbilityCircle : Control
 			{
 				float angle = (cooldown / maxCooldown) * Mathf.Tau;
 				int segments = 24;
-				var vertices = new List<Vector2> { center };
+				_cdVertices.Clear();
+				_cdVertices.Add(center);
 
 				float startAngle = -Mathf.Pi / 2.0f;
+				Vector2 prev = center;
 				for (int i = 0; i <= segments; i++)
 				{
 					float currentAngle = startAngle + angle * (i / (float)segments);
 					Vector2 vertex = center + new Vector2(Mathf.Cos(currentAngle), Mathf.Sin(currentAngle)) * radius;
-
-					bool duplicate = false;
-					foreach (var v in vertices)
+					if (i == 0 || prev.DistanceSquaredTo(vertex) >= 0.25f)
 					{
-						if (v.DistanceTo(vertex) < 0.5f)
-						{
-							duplicate = true;
-							break;
-						}
-					}
-					if (!duplicate)
-					{
-						vertices.Add(vertex);
+						_cdVertices.Add(vertex);
+						prev = vertex;
 					}
 				}
 
-				if (vertices.Count >= 3)
+				if (_cdVertices.Count >= 3)
 				{
-					var colors = new Color[vertices.Count];
-					for (int i = 0; i < colors.Length; i++)
-					{
-						colors[i] = new Color(0.02f, 0.02f, 0.05f, 0.72f);
-					}
-					DrawPolygon(vertices.ToArray(), colors);
+					DrawColoredPolygon(_cdVertices.ToArray(), new Color(0.02f, 0.02f, 0.05f, 0.72f));
 				}
 			}
 
-			string cdText = string.Format("{0:0.0}", cooldown);
+			string cdText = $"{cooldown:0.0}";
 			var font = GameResourceCache.GetSilverFont();
 			if (font != null)
 			{
@@ -391,10 +385,7 @@ public partial class AbilityCircle : Control
 		if (keyFont != null)
 		{
 			string bindKey = _abilityId == 1 ? "ability_1" : "ability_2";
-			string keyText = SettingsManager.KeyBinds.ContainsKey(bindKey)
-				? SettingsManager.KeyBinds[bindKey].ToString()
-				: (_abilityId == 1 ? "Q" : "V");
-			if (keyText.Length > 2) keyText = keyText.Substring(0, 2);
+			string keyText = SettingsManager.GetActionKeyLabel(bindKey, _abilityId == 1 ? "Q" : "V");
 
 			Rect2 badge = new Rect2(29.5f * s, 29.5f * s, 16.0f * s, 16.0f * s);
 			DrawRect(badge, new Color(0.05f, 0.055f, 0.085f, 0.96f));

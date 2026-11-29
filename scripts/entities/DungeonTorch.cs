@@ -10,6 +10,7 @@ public partial class DungeonTorch : Node2D
 	private PointLight2D _torchLight;
 	private float _flickerTime;
 	private float _baseEnergy = 0.76f;
+	private int _lastFlameFrame = -1;
 
 	public override void _Ready()
 	{
@@ -80,7 +81,12 @@ public partial class DungeonTorch : Node2D
 			float wave = Mathf.Sin(_flickerTime) * 0.06f + Mathf.Cos(_flickerTime * 2.3f) * 0.03f;
 			_torchLight.Energy = _baseEnergy + wave;
 		}
-		QueueRedraw();
+		int frame = Mathf.PosMod(Mathf.FloorToInt(_flickerTime * 1.4f), 4);
+		if (frame != _lastFlameFrame)
+		{
+			_lastFlameFrame = frame;
+			QueueRedraw();
+		}
 	}
 
 	public override void _Draw()

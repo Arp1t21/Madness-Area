@@ -14,8 +14,11 @@ public partial class BigDemon : Enemy
 	private bool _isChargeTelegraph = true;
 	private Vector2 _telegraphDir = Vector2.Right;
 	private float _specialDashTimer = 0.0f;
-	private bool _specialDashDealtHit = false;
+	private readonly System.Collections.Generic.HashSet<ulong> _dashHitPlayers = new System.Collections.Generic.HashSet<ulong>();
 	private bool _nextSpecialIsCharge = true;
+	private const float BossDashDuration = 0.42f;
+	private const float BossDashLength = 96.0f;
+	private const float BossDashHitRadius = 18.0f;
 
 	public override void _Ready()
 	{
@@ -41,9 +44,14 @@ public partial class BigDemon : Enemy
 		if (IsBoss && _inTelegraph)
 		{
 			RefreshNearestTarget();
-			if (CurrentHealth <= 0 || _hasDied || _player == null || !GodotObject.IsInstanceValid(_player) || _player.IsDead)
+			ProcessStatusDotsAndAuras(dt);
+			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root));
+			if (CurrentHealth <= 0 || _hasDied || Config == null || _player == null || !GodotObject.IsInstanceValid(_player) || _player.IsDead || stunnedOrRooted)
 			{
 				_inTelegraph = false;
+				BroadcastCancelActiveTelegraph();
+				Velocity = Velocity.Lerp(Vector2.Zero, 0.25f);
+				MoveAndSlide();
 				return;
 			}
 			Velocity = Velocity.Lerp(Vector2.Zero, 0.25f);
@@ -58,19 +66,27 @@ public partial class BigDemon : Enemy
 
 		if (IsBoss && _specialDashTimer > 0.0f)
 		{
-			_specialDashTimer -= dt;
-			Velocity = _telegraphDir * Config.Speed * 2.9f * FloorSpeedMultiplier;
-			MoveAndSlide();
-			if (!_specialDashDealtHit)
+			ProcessStatusDotsAndAuras(dt);
+			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root));
+			if (CurrentHealth <= 0 || _hasDied || Config == null || stunnedOrRooted)
 			{
-				foreach (Player target in NetworkManager.GetAlivePlayers(GetTree()))
+				_specialDashTimer = 0.0f;
+				Velocity = Vector2.Zero;
+				return;
+			}
+
+			_specialDashTimer -= dt;
+			float dashSpeed = (BossDashLength / BossDashDuration) * GetEnemySpeedMultiplier();
+			Velocity = _telegraphDir * dashSpeed;
+			MoveAndSlide();
+			foreach (Player target in NetworkManager.GetAlivePlayers(GetTree()))
+			{
+				if (_dashHitPlayers.Contains(target.GetInstanceId())) continue;
+				if (GlobalPosition.DistanceTo(target.GlobalPosition) <= BossDashHitRadius)
 				{
-					if (GlobalPosition.DistanceTo(target.GlobalPosition) <= 22.0f)
-					{
-						_specialDashDealtHit = true;
-						target.TakeDamage(Config.Damage * DamageMultiplier * 1.15f, GlobalPosition, 12.0f, true);
-						target.ApplyStatusEffect(StatusEffectType.Burn, 2.5f, 2.5f);
-					}
+					_dashHitPlayers.Add(target.GetInstanceId());
+					target.TakeDamage(Config.Damage * DamageMultiplier * 1.15f, GlobalPosition, 12.0f, true);
+					target.ApplyStatusEffect(StatusEffectType.Burn, 2.5f, 2.5f);
 				}
 			}
 			return;
@@ -120,12 +136,13 @@ public partial class BigDemon : Enemy
 		if (_isChargeTelegraph)
 		{
 			_telegraphTimer = 0.64f;
-			BroadcastBossTelegraphLine(GlobalPosition, _telegraphDir, 130.0f, 22.0f, _telegraphTimer, new Color(1.0f, 0.22f, 0.16f));
+			float actualDashLength = BossDashLength * GetEnemySpeedMultiplier();
+			BroadcastBossTelegraphLine(GlobalPosition, _telegraphDir, actualDashLength, BossDashHitRadius * 2.0f, _telegraphTimer, new Color(1.0f, 0.22f, 0.16f));
 		}
 		else
 		{
 			_telegraphTimer = 0.72f;
-			BroadcastBossTelegraphCircle(GlobalPosition, 54.0f, _telegraphTimer, new Color(1.0f, 0.45f, 0.12f));
+			BroadcastBossTelegraphCone(GlobalPosition, _telegraphDir, 220.0f, 2.0f * 0.24f + 0.06f, _telegraphTimer, new Color(1.0f, 0.45f, 0.12f));
 		}
 		PlayAnimationSafe(IdleAnimationName);
 	}
@@ -137,8 +154,8 @@ public partial class BigDemon : Enemy
 
 		if (_isChargeTelegraph)
 		{
-			_specialDashTimer = 0.42f;
-			_specialDashDealtHit = false;
+			_specialDashTimer = BossDashDuration;
+			_dashHitPlayers.Clear();
 			Node host = GetTree()?.CurrentScene ?? GetParent();
 			if (host != null)
 			{

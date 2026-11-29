@@ -30,6 +30,13 @@ public partial class NetworkManager : Node
 	[Signal] public delegate void PlayerLeftRunEventHandler(long peerId, string playerName);
 	[Signal] public delegate void StatusMessageEventHandler(string message);
 
+	public enum SessionConnectionState
+	{
+		Disconnected = 0,
+		Connecting = 1,
+		Connected = 2
+	}
+
 	private readonly Dictionary<long, LobbyPlayerInfo> _lobbyPlayers = new Dictionary<long, LobbyPlayerInfo>();
 	private readonly HashSet<long> _loadedPeers = new HashSet<long>();
 	private int _nextSlotOrder = 0;
@@ -38,8 +45,11 @@ public partial class NetworkManager : Node
 	private string _pendingLocalCharacter = "Knight";
 	private int _nextEntityNetId = 1;
 	private double _levelSyncTimeout = -1.0;
+	private bool _syncTimerArmed = false;
+	private double _connectTimeout = 0.0;
 	private bool _floorInitDispatched = false;
 
+	public SessionConnectionState ConnectionState { get; private set; } = SessionConnectionState.Disconnected;
 	public bool IsCoopSession { get; private set; } = false;
 	public bool IsHost => IsCoopSession && Multiplayer.HasMultiplayerPeer() && Multiplayer.IsServer();
 	public bool IsServerAuthority => !IsCoopSession || (Multiplayer.HasMultiplayerPeer() && Multiplayer.IsServer());
@@ -76,13 +86,24 @@ public partial class NetworkManager : Node
 
 	public override void _Process(double delta)
 	{
+		if (ConnectionState == SessionConnectionState.Connecting && _connectTimeout > 0.0)
+		{
+			_connectTimeout -= delta;
+			if (_connectTimeout <= 0.0)
+			{
+				OnConnectionFailed();
+				return;
+			}
+		}
+
 		if (!IsCoopSession || !IsHost || !RunStarted || _floorInitDispatched) return;
 
-		if (_levelSyncTimeout > 0.0)
+		if (_syncTimerArmed)
 		{
 			_levelSyncTimeout -= delta;
 			if (_levelSyncTimeout <= 0.0)
 			{
+				_syncTimerArmed = false;
 				TryDispatchFloorStart();
 			}
 		}
@@ -122,11 +143,14 @@ public partial class NetworkManager : Node
 
 		Multiplayer.MultiplayerPeer = peer;
 		IsCoopSession = true;
+		ConnectionState = SessionConnectionState.Connected;
+		PendingDisconnectNotice = "";
 		RunStarted = false;
 		_nextSlotOrder = 0;
 		_lobbyPlayers.Clear();
 		_loadedPeers.Clear();
 		_floorInitDispatched = false;
+		_syncTimerArmed = false;
 
 		string cleanName = SanitizePlayerName(playerName, "Host");
 		string cleanHero = NormalizeHeroName(characterName);
@@ -162,16 +186,20 @@ public partial class NetworkManager : Node
 
 		Multiplayer.MultiplayerPeer = peer;
 		IsCoopSession = true;
+		ConnectionState = SessionConnectionState.Connecting;
+		_connectTimeout = 10.0;
+		PendingDisconnectNotice = "";
 		RunStarted = false;
 		_lobbyPlayers.Clear();
 		_loadedPeers.Clear();
 		_floorInitDispatched = false;
+		_syncTimerArmed = false;
 
 		EmitSignal(SignalName.StatusMessage, $"Connecting to {hostIp}:{port}...");
 		return Error.Ok;
 	}
 
-	public void Disconnect(bool returnToMenu = false)
+	public void Disconnect(bool returnToMenu = false, bool preserveDisconnectNotice = false)
 	{
 		if (Multiplayer.HasMultiplayerPeer())
 		{
@@ -180,13 +208,20 @@ public partial class NetworkManager : Node
 		}
 
 		IsCoopSession = false;
+		ConnectionState = SessionConnectionState.Disconnected;
+		_connectTimeout = 0.0;
 		RunStarted = false;
 		_floorInitDispatched = false;
+		_syncTimerArmed = false;
 		_levelSyncTimeout = -1.0;
 		_nextSlotOrder = 0;
 		_nextEntityNetId = 1;
 		_lobbyPlayers.Clear();
 		_loadedPeers.Clear();
+		if (!preserveDisconnectNotice)
+		{
+			PendingDisconnectNotice = "";
+		}
 
 		Engine.TimeScale = 1.0f;
 		var tree = GetTree();
@@ -195,6 +230,14 @@ public partial class NetworkManager : Node
 			tree.Paused = false;
 			if (returnToMenu)
 			{
+				foreach (string staleName in new[] { "CoopPauseMenu", "DeathScreen" })
+				{
+					var stale = tree.Root?.GetNodeOrNull(staleName);
+					if (stale != null && GodotObject.IsInstanceValid(stale))
+					{
+						stale.QueueFree();
+					}
+				}
 				tree.ChangeSceneToFile("res://scene/levels/main_menu.tscn");
 			}
 		}
@@ -275,6 +318,7 @@ public partial class NetworkManager : Node
 		{
 			_loadedPeers.Add(1L);
 			_levelSyncTimeout = 2.5;
+			_syncTimerArmed = true;
 			TryDispatchFloorStart();
 		}
 		else if (Multiplayer.HasMultiplayerPeer())
@@ -288,12 +332,13 @@ public partial class NetworkManager : Node
 		if (!IsHost || _floorInitDispatched) return;
 
 		bool allLoaded = _lobbyPlayers.Keys.All(id => _loadedPeers.Contains(id));
-		if (!allLoaded && _levelSyncTimeout > 0.0) return;
+		if (!allLoaded && _syncTimerArmed && _levelSyncTimeout > 0.0) return;
 
 		var level = GetTree()?.GetFirstNodeInGroup("Level") as Level;
 		if (level == null || !IsInstanceValid(level)) return;
 
 		_floorInitDispatched = true;
+		_syncTimerArmed = false;
 		_levelSyncTimeout = -1.0;
 		level.ServerInitializeCoopFloor(CurrentRunFloorIndex, CurrentFloorSeed);
 	}
@@ -325,7 +370,13 @@ public partial class NetworkManager : Node
 
 	private void OnPeerDisconnected(long peerId)
 	{
-		string leavingName = _lobbyPlayers.TryGetValue(peerId, out var info) ? info.PlayerName : $"Player {peerId}";
+		bool wasParticipant = _lobbyPlayers.TryGetValue(peerId, out var info);
+		if (!wasParticipant)
+		{
+			_loadedPeers.Remove(peerId);
+			return;
+		}
+		string leavingName = info.PlayerName;
 		_lobbyPlayers.Remove(peerId);
 		_loadedPeers.Remove(peerId);
 
@@ -353,6 +404,8 @@ public partial class NetworkManager : Node
 
 	private void OnConnectedToServer()
 	{
+		ConnectionState = SessionConnectionState.Connected;
+		_connectTimeout = 0.0;
 		EmitSignal(SignalName.ConnectionSucceeded);
 		EmitSignal(SignalName.StatusMessage, "Connected to lobby!");
 		RpcId(1L, MethodName.RpcRegisterClientInfo, _pendingLocalName, _pendingLocalCharacter);
@@ -368,10 +421,14 @@ public partial class NetworkManager : Node
 	private void OnServerDisconnected()
 	{
 		bool wasInRun = RunStarted;
-		PendingDisconnectNotice = "Host disconnected from the co-op session.";
-		Disconnect(returnToMenu: wasInRun);
+		string notice = "Host disconnected from the co-op session.";
+		if (wasInRun)
+		{
+			PendingDisconnectNotice = notice;
+		}
+		Disconnect(returnToMenu: wasInRun, preserveDisconnectNotice: wasInRun);
 		EmitSignal(SignalName.ServerDisconnected);
-		EmitSignal(SignalName.StatusMessage, PendingDisconnectNotice);
+		EmitSignal(SignalName.StatusMessage, notice);
 	}
 
 	private void BroadcastLobbyState()
@@ -424,7 +481,7 @@ public partial class NetworkManager : Node
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcClientSelectCharacter(string characterName)
 	{
-		if (!IsHost) return;
+		if (!IsHost || RunStarted) return;
 		long senderId = Multiplayer.GetRemoteSenderId();
 		if (_lobbyPlayers.TryGetValue(senderId, out var info))
 		{
@@ -436,7 +493,7 @@ public partial class NetworkManager : Node
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcClientSetReady(bool ready)
 	{
-		if (!IsHost) return;
+		if (!IsHost || RunStarted) return;
 		long senderId = Multiplayer.GetRemoteSenderId();
 		if (_lobbyPlayers.TryGetValue(senderId, out var info))
 		{
@@ -448,8 +505,13 @@ public partial class NetworkManager : Node
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcApplyLobbyState(long[] peerIds, string[] names, string[] chars, int[] ready, int[] slots)
 	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
 		_lobbyPlayers.Clear();
-		int count = peerIds?.Length ?? 0;
+		int count = Math.Min(peerIds?.Length ?? 0,
+			Math.Min(names?.Length ?? 0,
+			Math.Min(chars?.Length ?? 0,
+			Math.Min(ready?.Length ?? 0, slots?.Length ?? 0))));
 		for (int i = 0; i < count; i++)
 		{
 			_lobbyPlayers[peerIds[i]] = new LobbyPlayerInfo
@@ -467,6 +529,8 @@ public partial class NetworkManager : Node
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcBeginLevelTransition(ulong floorSeed)
 	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
 		SaveManager.CurrentSave = null;
 		SaveManager.ActiveSlotId = "";
 		CurrentRunFloorIndex = 1;
@@ -474,6 +538,7 @@ public partial class NetworkManager : Node
 		RunStarted = true;
 		_loadedPeers.Clear();
 		_floorInitDispatched = false;
+		_syncTimerArmed = false;
 		_nextEntityNetId = 1;
 
 		GetTree()?.ChangeSceneToFile("res://scene/levels/level.tscn");
@@ -487,6 +552,12 @@ public partial class NetworkManager : Node
 		if (!_lobbyPlayers.ContainsKey(senderId)) return;
 
 		_loadedPeers.Add(senderId);
+		if (_floorInitDispatched)
+		{
+			var level = GetTree()?.GetFirstNodeInGroup("Level") as Level;
+			level?.ServerSendLateFloorSyncToPeer(senderId);
+			return;
+		}
 		TryDispatchFloorStart();
 	}
 

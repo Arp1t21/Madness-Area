@@ -66,6 +66,28 @@ public static class GameLogic
 	}
 
 	/// <summary>
+	/// Ambient light during Pitch Black floor events: strictly darker than normal ambient at every brightness level.
+	/// </summary>
+	public static float CalculatePitchBlackAmbientLight(float brightness)
+	{
+		float normal = CalculateAmbientLight(brightness);
+		return Math.Clamp(normal * 0.45f, 0.04f, MathF.Max(0.04f, normal * 0.65f));
+	}
+
+	/// <summary>
+	/// Computes scaling Supply Altar offer price (base + 2/floor, x1.5 per repeat purchase) with overflow protection.
+	/// </summary>
+	public static int CalculateShopOfferCost(int baseCost, int levelIndex, int boughtCount)
+	{
+		if (baseCost <= 0) return 0;
+		int floorBonus = Math.Max(0, levelIndex - 1) * 2;
+		int baseScaled = baseCost + floorBonus;
+		int clampedBought = Math.Clamp(boughtCount, 0, 20);
+		double scaled = Math.Round(baseScaled * Math.Pow(1.5, clampedBought));
+		return (int)Math.Clamp(scaled, 1.0, 99999.0);
+	}
+
+	/// <summary>
 	/// Formats weapon resource paths for slot summaries, ignoring empty slots.
 	/// </summary>
 	public static string FormatWeaponList(IEnumerable<string> weaponResourcePaths)
@@ -242,28 +264,27 @@ public static class GameLogic
 
 	public static List<RelicDefinition> PickRelicChoices(IReadOnlyCollection<string> ownedRelics, Func<int, int> nextInt, int count = 3)
 	{
+		if (count <= 0) return new List<RelicDefinition>();
 		var unowned = new List<RelicDefinition>();
-		var fallback = new List<RelicDefinition>();
 		foreach (var relic in AllRelics)
 		{
 			if (ownedRelics == null || !ownedRelics.Contains(relic.Id))
 			{
 				unowned.Add(relic);
 			}
-			else
-			{
-				fallback.Add(relic);
-			}
 		}
 
 		// Fisher-Yates shuffle unowned using provided deterministic RNG selector
-		for (int i = unowned.Count - 1; i > 0; i--)
+		if (nextInt != null)
 		{
-			int j = Math.Clamp(nextInt(i + 1), 0, i);
-			(unowned[i], unowned[j]) = (unowned[j], unowned[i]);
+			for (int i = unowned.Count - 1; i > 0; i--)
+			{
+				int j = Math.Clamp(nextInt(i + 1), 0, i);
+				(unowned[i], unowned[j]) = (unowned[j], unowned[i]);
+			}
 		}
 
-		var result = new List<RelicDefinition>(Math.Min(count, AllRelics.Length));
+		var result = new List<RelicDefinition>(Math.Min(count, unowned.Count));
 		for (int i = 0; i < unowned.Count && result.Count < count; i++)
 		{
 			result.Add(unowned[i]);
@@ -306,7 +327,7 @@ public static class GameLogic
 	public static float GetMadnessCritMultiplier(int levelIndex, float madness)
 	{
 		if (!IsMadnessUnlocked(levelIndex) || madness <= 0.0f) return 1.50f;
-		return 1.65f + (Math.Clamp(madness, 0.0f, 100.0f) / 100.0f) * 0.35f;
+		return 1.50f + (Math.Clamp(madness, 0.0f, 100.0f) / 100.0f) * 0.50f;
 	}
 
 	// --- Floor Events & Elites ---
@@ -443,6 +464,16 @@ public static class GameLogic
 	public static float CalculateEnemyFloorDamageMultiplier(int levelIndex)
 	{
 		return MathF.Pow(1.15f, CalculateEnemyFloorTier(levelIndex));
+	}
+
+	/// <summary>
+	/// Resolves an enemy's authoritative attack damage using EnemyData.Damage when positive,
+	/// falling back to the shared AttackController weapon damage, then applying enemy multipliers.
+	/// </summary>
+	public static float ResolveEnemyAttackDamage(float enemyConfigDamage, float weaponDamage, float damageMultiplier)
+	{
+		float baseDmg = enemyConfigDamage > 0.0f ? enemyConfigDamage : MathF.Max(0.0f, weaponDamage);
+		return MathF.Max(0.0f, baseDmg * MathF.Max(0.0f, damageMultiplier));
 	}
 
 	/// <summary>
@@ -749,5 +780,84 @@ public static class GameLogic
 		}
 		value = false;
 		return false;
+	}
+
+	/// <summary>
+	/// Fog-of-war minimap reveal radius in tiles around each alive player.
+	/// Tighter during PitchBlack floor events to match reduced visibility.
+	/// </summary>
+	public static int GetMinimapRevealRadiusTiles(FloorEventType evt)
+	{
+		return evt == FloorEventType.PitchBlack ? 5 : 9;
+	}
+
+	/// <summary>
+	/// Formats a single-weapon upgrade ID ("SINGLE_*") into a short readable display label.
+	/// </summary>
+	public static string FormatSingleWeaponUpgradeShortName(string upgradeId)
+	{
+		if (string.IsNullOrEmpty(upgradeId)) return "";
+		return upgradeId switch
+		{
+			"SINGLE_EXTENDED_MAG" => "Extended Mag",
+			"SINGLE_QUICKLOADER" => "Quickloader",
+			"SINGLE_MANA_REDUCTION" => "Mana Lens",
+			"SINGLE_SHARPENED_CORE" => "Sharpened",
+			"SINGLE_IMPACT_CORE" => "Impact Core",
+			"SINGLE_FEATHER_GRIP" => "Feather Grip",
+			"SINGLE_PIERCING" => "Piercing",
+			"SINGLE_MULTISHOT" => "Multishot",
+			"SINGLE_VELOCITY_CORE" => "Velocity",
+			"SINGLE_CLEAVE_EDGE" => "Cleave Edge",
+			_ => upgradeId.StartsWith("SINGLE_", StringComparison.Ordinal)
+				? upgradeId.Substring(7).Replace('_', ' ')
+				: upgradeId.Replace('_', ' ')
+		};
+	}
+
+	/// <summary>
+	/// Formats the cumulative stacked bonus summary for a permanent Supply Altar shop upgrade.
+	/// </summary>
+	public static string FormatStackedShopBonusSummary(string shopOfferId, int stacks)
+	{
+		if (string.IsNullOrEmpty(shopOfferId) || stacks <= 0) return "";
+		var inv = CultureInfo.InvariantCulture;
+		switch (shopOfferId)
+		{
+			case "STAT_HP_REGEN":
+				return string.Format(inv, "Total (x{0}): +{1:0.##} HP/s", stacks, 0.25f * stacks);
+			case "STAT_MAX_MANA":
+				return string.Format(inv, "Total (x{0}): +{1} Max MP", stacks, 50 * stacks);
+			case "STAT_MAX_HP":
+				return string.Format(inv, "Total (x{0}): +{1} Max HP", stacks, 25 * stacks);
+			case "STAT_MANA_REGEN":
+				return string.Format(inv, "Total (x{0}): +{1:0.#} MP/s", stacks, 1.0f * stacks);
+			case "STAT_MOVE_SPEED":
+				return string.Format(inv, "Total (x{0}): +{1} Move SPD", stacks, 10 * stacks);
+			case "GLOBAL_WEAPON_DMG":
+				return string.Format(inv, "Total (x{0}): +{1}% Weapon DMG", stacks, 10 * stacks);
+			case "STAT_FURY_DRAUGHT":
+				return string.Format(inv, "Total (x{0}): +{1}% DMG, +{2} SPD", stacks, 7 * stacks, 6 * stacks);
+			case "CONSUMABLE_HEAL_BOOST":
+				return string.Format(inv, "Total (x{0}): +{1} Max HP", stacks, 15 * stacks);
+			case "STAT_MANA_HARMONY":
+				return string.Format(inv, "Total (x{0}): +{1} Max MP, +{2:0.#} MP/s", stacks, 30 * stacks, 0.5f * stacks);
+			case "ABILITY_COOLDOWN":
+			{
+				float scale = MathF.Max(0.35f, MathF.Pow(0.88f, stacks));
+				int pct = (int)MathF.Round((1.0f - scale) * 100.0f);
+				return string.Format(inv, "Total (x{0}): -{1}% Base CD ([Q] & [V])", stacks, pct);
+			}
+			case "ABILITY_1_POWER":
+				return string.Format(inv, "Total (x{0}): +{1}% DMG, +{2}% Rad [Q]", stacks, 22 * stacks, Math.Min(150, 18 * stacks));
+			case "ABILITY_2_POWER":
+			{
+				float scale = MathF.Max(0.35f, MathF.Pow(0.90f, stacks));
+				int pct = (int)MathF.Round((1.0f - scale) * 100.0f);
+				return string.Format(inv, "Total (x{0}): -{1}% CD, +{2}% DMG, +{3}% Rad [V]", stacks, pct, 25 * stacks, Math.Min(150, 20 * stacks));
+			}
+			default:
+				return string.Format(inv, "Stacks: x{0}", stacks);
+		}
 	}
 }

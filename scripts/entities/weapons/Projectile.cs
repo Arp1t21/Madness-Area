@@ -21,13 +21,15 @@ public partial class Projectile : Node2D
 	[Export] public float GlowEnergy = 0.65f;
 	[Export] public int GlowTextureSize = 68;
 
-	private Vector2 _startPos;
+	private Vector2 _prevPos;
+	private float _distanceTraveled = 0.0f;
 	private readonly System.Collections.Generic.HashSet<ulong> _hitTargets = new System.Collections.Generic.HashSet<ulong>();
 
 	public override void _Ready()
 	{
 		Scale = Vector2.One;
-		_startPos = GlobalPosition;
+		_prevPos = GlobalPosition;
+		_distanceTraveled = 0.0f;
 
 		var area = GetNodeOrNull<Area2D>("Area2D") ?? GetNodeOrNull<Area2D>(".");
 		if (area != null)
@@ -103,6 +105,7 @@ public partial class Projectile : Node2D
 
 		var trail = new CpuParticles2D();
 		trail.Name = "Trail";
+		trail.Material = GameResourceCache.GetUnshadedMaterial();
 		trail.Amount = 24;
 		trail.Lifetime = 0.22f;
 		trail.LocalCoords = false;
@@ -139,9 +142,12 @@ public partial class Projectile : Node2D
 
 	public override void _PhysicsProcess(double delta)
 	{
-		Position += Direction * Speed * (float)delta;
+		_prevPos = GlobalPosition;
+		Vector2 step = Direction * Speed * (float)delta;
+		Position += step;
+		_distanceTraveled += step.Length();
 
-		if (GlobalPosition.DistanceTo(_startPos) >= Range)
+		if (_distanceTraveled >= Range)
 		{
 			QueueFree();
 		}
@@ -169,9 +175,10 @@ public partial class Projectile : Node2D
 			_hitTargets.Add(hitNode.GetInstanceId());
 			if (isServerAuthority)
 			{
+				bool isCoop = NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession;
 				Player ownerPlayer = GodotObject.IsInstanceValid(OwnerPlayer)
 					? OwnerPlayer
-					: (GetTree()?.GetFirstNodeInGroup("Player") as Player);
+					: (isCoop ? null : GetTree()?.GetFirstNodeInGroup("Player") as Player);
 				float dmg = Damage;
 				bool isCrit = false;
 				if (ownerPlayer != null)
@@ -265,11 +272,14 @@ public partial class Projectile : Node2D
 				if (n is CollisionObject2D co && GodotObject.IsInstanceValid(co)) excludeRids.Add(co.GetRid());
 			}
 
-			var query = PhysicsRayQueryParameters2D.Create(
-				GlobalPosition - Direction * 12.0f,
-				GlobalPosition + Direction * 12.0f,
-				1u);
+			Vector2 rayStart = _prevPos.DistanceSquaredTo(GlobalPosition) > 0.01f
+				? _prevPos - Direction * 4.0f
+				: GlobalPosition - Direction * 16.0f;
+			Vector2 rayEnd = GlobalPosition + Direction * 12.0f;
+
+			var query = PhysicsRayQueryParameters2D.Create(rayStart, rayEnd, 1u);
 			query.Exclude = excludeRids;
+			query.HitFromInside = true;
 			var res = space.IntersectRay(query);
 			if (res != null && res.Count > 0 && res.ContainsKey("normal"))
 			{
@@ -287,7 +297,8 @@ public partial class Projectile : Node2D
 
 		Direction = Direction.Bounce(normal).Normalized();
 		Rotation = Direction.Angle();
-		GlobalPosition = hitPos + normal * 2.5f + Direction * 2.5f;
+		GlobalPosition = hitPos + normal * 4.5f + Direction * 4.5f;
+		_prevPos = GlobalPosition;
 		RemainingWallBounces--;
 		_hitTargets.Clear();
 

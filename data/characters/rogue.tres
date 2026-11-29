@@ -115,6 +115,7 @@ WalkSpeed = 74.0
 RunMultiplier = 1.4
 MeleeResistance = 0.1
 RangedResistance = 0.1
+EffectResistance = 0.1
 StartingWeapons = Array[Object]([ExtResource("2_dagger"), ExtResource("3_revolver")])
 CharacterAnimations = SubResource("SpriteFrames_rogue")
 metadata/_custom_type_script = "uid://qqaqh6s4vgb4"

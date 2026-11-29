@@ -24,7 +24,11 @@ public partial class Player : CharacterBody2D
 	private Sprite2D _groundShadow;
 	private ShaderMaterial _hitFlashMat;
 	private Tween _hitFlashTween;
+	private Tween _cameraShakeTween;
 	private float _footstepTimer = 0.0f;
+	private int _localBuildRevision = 0;
+	private int _serverAckBuildRevision = 0;
+	private Level _cachedLevel;
 
 	private AnimatedSprite2D _animatedSprite;
 	public AnimatedSprite2D Sprite => _animatedSprite;
@@ -103,8 +107,34 @@ public partial class Player : CharacterBody2D
 
 	private int GetCurrentFloorIndex()
 	{
-		var level = GetTree().GetFirstNodeInGroup("Level") as Level;
-		return level != null ? level.CurrentLevelIndex : 1;
+		if (!GodotObject.IsInstanceValid(_cachedLevel))
+		{
+			_cachedLevel = GetTree()?.GetFirstNodeInGroup("Level") as Level;
+		}
+		return _cachedLevel != null ? _cachedLevel.CurrentLevelIndex : 1;
+	}
+
+	public static bool IsAnyModalUiOpen(SceneTree tree)
+	{
+		if (tree == null) return false;
+		if (tree.Paused) return true;
+		if (tree.Root != null)
+		{
+			if (tree.Root.GetNodeOrNull<Node>("CoopPauseMenu") != null) return true;
+			if (tree.Root.GetNodeOrNull<Node>("DeathScreen") != null) return true;
+			if (tree.Root.GetNodeOrNull<Node>("SupplyShopOverlay") != null) return true;
+			if (tree.Root.GetNodeOrNull<Node>("SettingsMenu") != null) return true;
+		}
+		var level = tree.GetFirstNodeInGroup("Level");
+		if (level != null && GodotObject.IsInstanceValid(level))
+		{
+			if (level.GetNodeOrNull<Node>("CoopPauseMenu") != null) return true;
+			if (level.GetNodeOrNull<Node>("DeathScreen") != null) return true;
+			if (level.GetNodeOrNull<Node>("SupplyShopOverlay") != null) return true;
+			if (level.GetNodeOrNull<Node>("SettingsMenu") != null) return true;
+		}
+		if (tree.GetFirstNodeInGroup("ModalUI") != null) return true;
+		return false;
 	}
 
 	public bool IsMadnessUnlocked() => GameLogic.IsMadnessUnlocked(GetCurrentFloorIndex());
@@ -113,20 +143,18 @@ public partial class Player : CharacterBody2D
 	{
 		_timeSinceLastKill = 0.0f;
 		int floorIdx = GetCurrentFloorIndex();
+		bool madnessAwakened = false;
 		if (GameLogic.IsMadnessUnlocked(floorIdx))
 		{
 			float prev = Madness;
 			Madness = GameLogic.AddMadnessOnKill(floorIdx, Madness, isBoss, isElite);
-			if (prev < 25.0f && Madness >= 25.0f && IsLocalPlayer)
+			if (prev < 25.0f && Madness >= 25.0f)
 			{
-				var hud = GetTree().GetFirstNodeInGroup("HUD") as HUD;
-				if (hud != null)
-					hud.ShowToast("MADNESS AWAKENED!  (+ATK SPD & CRIT)", new Color(1.0f, 0.36f, 0.28f));
-				else
-					SpawnFloatingMessage("MADNESS AWAKENED!", new Color(1.0f, 0.36f, 0.28f));
+				madnessAwakened = true;
 			}
 		}
 
+		int vampiricHeal = 0;
 		if (HasRelic(GameLogic.RelicVampiricFang))
 		{
 			int healAmt = 0;
@@ -146,9 +174,44 @@ public partial class Player : CharacterBody2D
 			if (healAmt > 0 && CurrentHealth > 0 && CurrentHealth < MaxHealthEffective)
 			{
 				CurrentHealth = Mathf.Min(MaxHealthEffective, CurrentHealth + healAmt);
-				SpawnFloatingMessage($"+{healAmt} HP", new Color(0.95f, 0.30f, 0.52f));
+				vampiricHeal = healAmt;
 			}
 		}
+
+		if (madnessAwakened || vampiricHeal > 0)
+		{
+			if (IsCoopSession && NetworkManager.Instance != null && NetworkManager.Instance.IsServerAuthority && !IsLocalPlayer)
+			{
+				RpcId(PeerId, nameof(RpcOnKillFeedback), madnessAwakened, vampiricHeal, CurrentHealth);
+			}
+			else
+			{
+				ShowLocalKillFeedback(madnessAwakened, vampiricHeal);
+			}
+		}
+	}
+
+	private void ShowLocalKillFeedback(bool madnessAwakened, int vampiricHeal)
+	{
+		if (madnessAwakened && IsLocalPlayer)
+		{
+			var hud = GetTree()?.GetFirstNodeInGroup("HUD") as HUD;
+			if (hud != null)
+				hud.ShowToast("MADNESS AWAKENED!  (+ATK SPD & CRIT)", new Color(1.0f, 0.36f, 0.28f));
+			else
+				SpawnFloatingMessage("MADNESS AWAKENED!", new Color(1.0f, 0.36f, 0.28f));
+		}
+		if (vampiricHeal > 0)
+		{
+			SpawnFloatingMessage($"+{vampiricHeal} HP", new Color(0.95f, 0.30f, 0.52f));
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcOnKillFeedback(bool madnessAwakened, int vampiricHeal, float updatedHp)
+	{
+		if (!IsDead) CurrentHealth = Mathf.Clamp(updatedHp, 0.0f, MaxHealthEffective);
+		ShowLocalKillFeedback(madnessAwakened, vampiricHeal);
 	}
 
 	public float GetMadnessAttackRateMultiplier()
@@ -244,14 +307,16 @@ public partial class Player : CharacterBody2D
 
 	public float GetAbility1CooldownMax()
 	{
+		float baseCd = CharacterAbilities?.Ability1CooldownMax ?? FireballCooldownMax;
 		float scale = Mathf.Clamp(Ability1CooldownScale, 0.35f, 1.0f);
-		return Mathf.Max(1.0f, FireballCooldownMax * scale);
+		return Mathf.Max(1.0f, baseCd * scale);
 	}
 
 	public float GetAbility2CooldownMax()
 	{
+		float baseCd = CharacterAbilities?.Ability2CooldownMax ?? ShieldCooldownMax;
 		float scale = Mathf.Clamp(Ability2CooldownScale, 0.35f, 1.0f);
-		return Mathf.Max(1.0f, ShieldCooldownMax * scale);
+		return Mathf.Max(1.0f, baseCd * scale);
 	}
 	public float ActiveShieldTimer = 0.0f;
 	public bool IsShieldActive => ActiveShieldTimer > 0.0f;
@@ -298,8 +363,8 @@ public partial class Player : CharacterBody2D
 			}
 		}
 
-		// Гарантируем, что бинды и аудио-шины инициализированы даже при запуске напрямую со сцены уровня
-		SettingsManager.ApplySettings();
+		// Гарантируем, что бинды и аудио-шины загружены один раз даже при запуске напрямую со сцены уровня
+		SettingsManager.EnsureLoaded();
 
 		// Подгружаем актуальный конфиг выбранного героя с диска (Knight, Magician, Rogue, Berserker)
 		GameDataRegistry.EnsureVerifiedAtStartup();
@@ -450,7 +515,16 @@ public partial class Player : CharacterBody2D
 					}
 				}
 			}
-			SelectSlot(0);
+			int firstOccupiedSlot = 0;
+			for (int i = 0; i < WeaponSlots.Count; i++)
+			{
+				if (WeaponSlots[i]?.CurrentWeapon != null)
+				{
+					firstOccupiedSlot = i;
+					break;
+				}
+			}
+			SelectSlot(firstOccupiedSlot);
 		}
 		else
 		{
@@ -588,29 +662,50 @@ public partial class Player : CharacterBody2D
 		}
 
 		NetworkAimWorldPos = GetGlobalMousePosition();
+		var activeWeaponSlot = (WeaponSlots.Count > 0 && _currentSlotIndex < WeaponSlots.Count) ? WeaponSlots[_currentSlotIndex] : null;
 
-		if (Input.IsActionJustPressed("ability_1"))
+		if (IsAnyModalUiOpen(GetTree()))
 		{
-			UseFireball();
-		}
-		if (Input.IsActionJustPressed("ability_2"))
-		{
-			UseArcaneShieldDash();
-		}
-
-		if (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root))
-		{
-			CharacterAbilities?.CancelSpecialAttack();
+			activeWeaponSlot?.SetContinuousTriggerHeld(false);
 			CurrentMoveSpeed = 0.0f;
 			Velocity = Vector2.Zero;
 			MoveAndSlide();
-			UpdateAnimation(Vector2.Zero);
+			UpdateAnimation(Vector2.Zero, false);
+			ProcessRegen(delta);
+			ProcessMadnessAndDots((float)delta);
 			SendLocalCoopStateTick((float)delta);
 			TickAuthoritativeHostVitals((float)delta);
 			return;
 		}
 
-		Vector2 direction = Input.GetVector("move_left", "move_right", "move_up", "move_down");
+		bool isStunned = _statusManager.HasEffect(StatusEffectType.Stun);
+		bool isRooted = _statusManager.HasEffect(StatusEffectType.Root);
+
+		if (isStunned)
+		{
+			CharacterAbilities?.CancelSpecialAttack();
+			activeWeaponSlot?.SetContinuousTriggerHeld(false);
+			CurrentMoveSpeed = 0.0f;
+			Velocity = Vector2.Zero;
+			MoveAndSlide();
+			UpdateAnimation(Vector2.Zero, false);
+			ProcessRegen(delta);
+			ProcessMadnessAndDots((float)delta);
+			SendLocalCoopStateTick((float)delta);
+			TickAuthoritativeHostVitals((float)delta);
+			return;
+		}
+
+		if (Input.IsActionJustPressed("ability_1"))
+		{
+			UseFireball();
+		}
+		if (!isRooted && Input.IsActionJustPressed("ability_2"))
+		{
+			UseArcaneShieldDash();
+		}
+
+		Vector2 direction = isRooted ? Vector2.Zero : Input.GetVector("move_left", "move_right", "move_up", "move_down");
 
 		float slowStrength = _statusManager.GetEffectStrength(StatusEffectType.Slow);
 		float manaCostPerSec = Config != null ? Config.ManaCostPerSecondRunning : 0.0f;
@@ -629,18 +724,19 @@ public partial class Player : CharacterBody2D
 			ShowNoManaWarning();
 		}
 
+		Vector2 appliedExternal = isRooted ? Vector2.Zero : _externalVelocity;
 		CurrentMoveSpeed = GameLogic.CalculateRealTimeMoveSpeed(
 			false,
-			false,
+			isRooted,
 			direction.X,
 			direction.Y,
 			WalkSpeedEffective,
 			slowStrength,
 			isRunning,
 			runMult,
-			_externalVelocity.X,
-			_externalVelocity.Y);
-		Velocity = direction * currentSpeed + _externalVelocity;
+			appliedExternal.X,
+			appliedExternal.Y);
+		Velocity = direction * currentSpeed + appliedExternal;
 		MoveAndSlide();
 
 		if (direction != Vector2.Zero && GetParent() != null)
@@ -669,14 +765,18 @@ public partial class Player : CharacterBody2D
 			}
 		}
 
-		UpdateAnimation(direction);
+		UpdateAnimation(direction, isRunning);
 
 		HandleWeaponSwitching();
 
+		Control hoveredUi = GetViewport()?.GuiGetHoveredControl();
+		bool pointerOnUiButton = hoveredUi is BaseButton;
+
 		// Специальная атака на Правую кнопку мыши (ПКМ) — у каждого персонажа индивидуальная
 		bool isRmbPressed = Input.IsMouseButtonPressed(MouseButton.Right)
+			&& !pointerOnUiButton
 			&& !_statusManager.HasEffect(StatusEffectType.Disarm)
-			&& !_statusManager.HasEffect(StatusEffectType.Stun);
+			&& !isStunned;
 		CharacterAbilities?.UpdateSpecialAttack(delta, isRmbPressed);
 
 		if (Input.IsActionJustPressed("reload"))
@@ -692,11 +792,11 @@ public partial class Player : CharacterBody2D
 		}
 
 		bool triggerHeld = Input.IsActionPressed("attack")
+			&& !pointerOnUiButton
 			&& !_statusManager.HasEffect(StatusEffectType.Disarm)
-			&& !_statusManager.HasEffect(StatusEffectType.Stun)
+			&& !isStunned
 			&& (CharacterAbilities == null || !CharacterAbilities.IsNormalAttackBlocked);
 
-		var activeWeaponSlot = (WeaponSlots.Count > 0 && _currentSlotIndex < WeaponSlots.Count) ? WeaponSlots[_currentSlotIndex] : null;
 		activeWeaponSlot?.SetContinuousTriggerHeld(triggerHeld);
 
 		if (triggerHeld && activeWeaponSlot?.CurrentWeapon != null && !activeWeaponSlot.CurrentWeapon.IsContinuousLaser)
@@ -738,7 +838,7 @@ public partial class Player : CharacterBody2D
 		}
 	}
 
-	public void TakeDamage(float amount, Vector2 sourcePos = default, float knockForce = 0, bool isMelee = false)
+	public void TakeDamage(float amount, Vector2? sourcePos = null, float knockForce = 0, bool isMelee = false)
 	{
 		if (IsDead || CurrentHealth <= 0) return;
 		if (IsCoopSession && (NetworkManager.Instance == null || !NetworkManager.Instance.IsServerAuthority)) return;
@@ -756,14 +856,16 @@ public partial class Player : CharacterBody2D
 		}
 
 		CurrentHealth -= amount;
+		bool hasSource = sourcePos.HasValue;
+		Vector2 resolvedSource = sourcePos ?? Vector2.Zero;
 
 		if (IsCoopSession)
 		{
-			Rpc(nameof(RpcOnPlayerDamaged), Mathf.Max(0.0f, CurrentHealth), sourcePos, knockForce);
+			Rpc(nameof(RpcOnPlayerDamaged), Mathf.Max(0.0f, CurrentHealth), hasSource, resolvedSource, knockForce);
 		}
 		else
 		{
-			ApplyDamageFeedback(sourcePos, knockForce);
+			ApplyDamageFeedback(hasSource, resolvedSource, knockForce);
 		}
 
 		if (CurrentHealth <= 0)
@@ -772,13 +874,13 @@ public partial class Player : CharacterBody2D
 		}
 	}
 
-	private void ApplyDamageFeedback(Vector2 sourcePos, float knockForce)
+	private void ApplyDamageFeedback(bool hasSource, Vector2 sourcePos, float knockForce)
 	{
 		if (IsLocalPlayer)
 		{
 			ApplyCameraShake(DamageShakeIntensity * SettingsManager.ScreenShake);
 			FlashRedScreen();
-			if (knockForce > 0 && sourcePos != default)
+			if (knockForce > 0 && hasSource)
 			{
 				ApplyKnockback(sourcePos, knockForce);
 			}
@@ -786,7 +888,7 @@ public partial class Player : CharacterBody2D
 
 		TriggerSpriteHitFlash();
 
-		if (sourcePos != default && GetParent() != null)
+		if (hasSource && GetParent() != null)
 		{
 			DungeonVisuals.SpawnImpactSparks(
 				GetParent(),
@@ -900,16 +1002,17 @@ public partial class Player : CharacterBody2D
 
 	private void ApplyCameraShake(float intensity)
 	{
-		if (_camera == null) return;
+		if (_camera == null || !GodotObject.IsInstanceValid(_camera) || intensity <= 0.01f) return;
 
+		_cameraShakeTween?.Kill();
 		float zoomedIntensity = intensity * (1.8f / 2.7f);
-		var tween = CreateTween();
+		_cameraShakeTween = CreateTween();
 		for (int i = 0; i < 4; i++)
 		{
 			Vector2 offset = new Vector2(GD.Randf() * 2 - 1, GD.Randf() * 2 - 1) * zoomedIntensity;
-			tween.TweenProperty(_camera, "offset", offset, 0.05f);
+			_cameraShakeTween.TweenProperty(_camera, "offset", offset, 0.05f);
 		}
-		tween.TweenProperty(_camera, "offset", Vector2.Zero, 0.05f);
+		_cameraShakeTween.TweenProperty(_camera, "offset", Vector2.Zero, 0.05f);
 	}
 
 	public void ApplyRecoil(Vector2 attackDir, float force)
@@ -999,7 +1102,8 @@ public partial class Player : CharacterBody2D
 			weaponsList
 		);
 
-		GetTree().Root.AddChild(deathScreen);
+		Node uiHost = (level != null && GodotObject.IsInstanceValid(level)) ? (Node)level : GetTree()?.CurrentScene ?? GetTree()?.Root;
+		uiHost?.AddChild(deathScreen);
 	}
 
 	private void _on_area_2d_area_entered(Area2D area)
@@ -1012,10 +1116,12 @@ public partial class Player : CharacterBody2D
 			var controller = GameResourceCache.FindAncestor<AttackController>(area);
 			if (controller != null && controller.CurrentWeapon != null)
 			{
+				if (!controller.CanHitEnemy(GetInstanceId())) return;
 				float damage = controller.CurrentWeapon.Damage;
 				if (controller.OwnerNode is Enemy enemy)
 				{
-					damage *= enemy.DamageMultiplier;
+					if (enemy.HasDied || enemy.CurrentHealth <= 0) return;
+					damage = enemy.GetEffectiveAttackDamage(controller.CurrentWeapon);
 					enemy.ApplyEliteOnHitToPlayer(this);
 				}
 				TakeDamage(damage, controller.GlobalPosition, controller.CurrentWeapon.KnockbackForce, true);
@@ -1122,7 +1228,7 @@ public partial class Player : CharacterBody2D
 		ProcessRegenManaOnly(delta);
 	}
 
-	private void UpdateAnimation(Vector2 direction)
+	private void UpdateAnimation(Vector2 direction, bool isRunning)
 	{
 		bool isAttacking = false;
 		if (WeaponSlots.Count > 0 && _currentSlotIndex < WeaponSlots.Count)
@@ -1136,7 +1242,7 @@ public partial class Player : CharacterBody2D
 
 		if (direction != Vector2.Zero)
 		{
-			if (Input.IsActionPressed("shift"))
+			if (isRunning)
 			{
 				_animatedSprite.Play("run");
 			}
@@ -1209,6 +1315,8 @@ public partial class Player : CharacterBody2D
 	public override void _UnhandledInput(InputEvent @event)
 	{
 		if (!IsLocalPlayer || IsDead) return;
+		if (IsAnyModalUiOpen(GetTree())) return;
+		if (_statusManager != null && _statusManager.HasEffect(StatusEffectType.Stun)) return;
 		if (CharacterAbilities != null && CharacterAbilities.IsNormalAttackBlocked) return;
 
 		if (@event is InputEventMouseButton mb && mb.Pressed && WeaponSlots.Count > 0)
@@ -1222,6 +1330,7 @@ public partial class Player : CharacterBody2D
 					if (WeaponSlots[candidate].CurrentWeapon != null)
 					{
 						SelectSlot(candidate);
+						GetViewport()?.SetInputAsHandled();
 						break;
 					}
 				}
@@ -1294,18 +1403,13 @@ public partial class Player : CharacterBody2D
 
 	public void UpdateTorchLight()
 	{
-		if (_torchLight == null) return;
-		var gradTex = _torchLight.Texture as GradientTexture2D;
-		if (gradTex != null)
-		{
-			gradTex.Width = TorchRadius;
-			gradTex.Height = TorchRadius;
-			gradTex.FillTo = new Vector2(TorchFillToX, TorchFillToY);
-			if (gradTex.Gradient != null)
-			{
-				gradTex.Gradient.Offsets = new float[] { 0.0f, TorchGradientMiddleOffset, 1.0f };
-			}
-		}
+		if (_torchLight == null || !GodotObject.IsInstanceValid(_torchLight)) return;
+		_torchLight.Texture = GameResourceCache.GetRadialGlowTexture(
+			new Color(1f, 0.92f, 0.75f, 1f),
+			new Color(1f, 0.92f, 0.75f, 0.8f),
+			TorchGradientMiddleOffset,
+			TorchRadius,
+			new Vector2(TorchFillToX, TorchFillToY));
 	}
 
 	public void ShowNoManaWarning()
@@ -1319,8 +1423,10 @@ public partial class Player : CharacterBody2D
 
 	public void SpawnFloatingMessage(string message, Color color)
 	{
+		Node host = GetParent() ?? GetTree()?.CurrentScene;
+		if (host == null || !GodotObject.IsInstanceValid(host)) return;
 		var ft = new FloatingText();
-		GetParent().AddChild(ft);
+		host.AddChild(ft);
 		ft.GlobalPosition = GlobalPosition + new Vector2(0, -10);
 		ft.Init(message, color);
 	}
@@ -1378,7 +1484,7 @@ public partial class Player : CharacterBody2D
 		if (_vitalsSyncTimer > 0.0f) return;
 		_vitalsSyncTimer = 0.10f;
 
-		Rpc(nameof(RpcSyncAuthoritativeVitals), CurrentHealth, BonusMaxHealth, BonusMaxMana, Madness);
+		Rpc(nameof(RpcSyncAuthoritativeVitals), CurrentHealth, BonusMaxHealth, BonusMaxMana, Madness, _serverAckBuildRevision);
 	}
 
 	private void UpdateRemotePuppet(double delta)
@@ -1449,10 +1555,13 @@ public partial class Player : CharacterBody2D
 		{
 			CurrentMoveSpeed = 0.0f;
 			CurrentHealth = 0.0f;
+			ActiveShieldTimer = 0.0f;
+			_externalVelocity = Vector2.Zero;
 			_statusManager?.ClearEffects();
 			CharacterAbilities?.CancelSpecialAttack();
 			var slot = (WeaponSlots.Count > 0 && _currentSlotIndex < WeaponSlots.Count) ? WeaponSlots[_currentSlotIndex] : null;
-			slot?.SetContinuousTriggerHeld(false);
+			slot?.Deactivate();
+			QueueRedraw();
 			foreach (var inter in _interactablesInRange)
 			{
 				inter?.ShowPrompt(false);
@@ -1485,6 +1594,11 @@ public partial class Player : CharacterBody2D
 			if (_abilityManager != null) _abilityManager.Visible = true;
 			if (_torchLight != null) _torchLight.Enabled = true;
 			if (_nameTagLabel != null) _nameTagLabel.Text = PlayerDisplayName;
+			if (WeaponSlots.Count > 0 && _currentSlotIndex >= 0 && _currentSlotIndex < WeaponSlots.Count && WeaponSlots[_currentSlotIndex]?.CurrentWeapon != null)
+			{
+				WeaponSlots[_currentSlotIndex].Visible = true;
+				WeaponSlots[_currentSlotIndex].ApplyWeaponSettings();
+			}
 
 			if (IsLocalPlayer)
 			{
@@ -1542,23 +1656,26 @@ public partial class Player : CharacterBody2D
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
-	private void RpcSyncAuthoritativeVitals(float hp, float bonusMaxHp, float bonusMaxMp, float madness)
+	private void RpcSyncAuthoritativeVitals(float hp, float bonusMaxHp, float bonusMaxMp, float madness, int ackBuildRevision)
 	{
 		if (NetworkManager.Instance != null && NetworkManager.Instance.IsServerAuthority) return;
 		if (!IsDead) CurrentHealth = hp;
-		BonusMaxHealth = bonusMaxHp;
-		BonusMaxMana = bonusMaxMp;
+		if (ackBuildRevision >= _localBuildRevision)
+		{
+			BonusMaxHealth = bonusMaxHp;
+			BonusMaxMana = bonusMaxMp;
+		}
 		Madness = madness;
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RpcOnPlayerDamaged(float newHp, Vector2 sourcePos, float knockForce)
+	private void RpcOnPlayerDamaged(float newHp, bool hasSource, Vector2 sourcePos, float knockForce)
 	{
 		if (NetworkManager.Instance != null && !NetworkManager.Instance.IsServerAuthority)
 		{
 			CurrentHealth = newHp;
 		}
-		ApplyDamageFeedback(sourcePos, knockForce);
+		ApplyDamageFeedback(hasSource, sourcePos, knockForce);
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -1581,6 +1698,7 @@ public partial class Player : CharacterBody2D
 	{
 		GlobalPosition = spawnPos;
 		_remoteTargetPos = spawnPos;
+		_externalVelocity = Vector2.Zero;
 		_statusManager?.ClearEffects();
 		ApplyDeadState(false);
 		CurrentHealth = revivedHp;
@@ -1592,6 +1710,10 @@ public partial class Player : CharacterBody2D
 	{
 		GlobalPosition = spawnPos;
 		_remoteTargetPos = spawnPos;
+		_externalVelocity = Vector2.Zero;
+		_statusManager?.ClearEffects();
+		var activeSlot = (WeaponSlots.Count > 0 && _currentSlotIndex < WeaponSlots.Count) ? WeaponSlots[_currentSlotIndex] : null;
+		activeSlot?.SetContinuousTriggerHeld(false);
 		CurrentHealth = currentHp;
 		CurrentMana = currentMp;
 	}
@@ -1618,7 +1740,10 @@ public partial class Player : CharacterBody2D
 		Player target = localPlayer ?? this;
 		if (target._teamDefeatShown) return;
 		target._teamDefeatShown = true;
-		target.PlayDeathSoundSafe();
+		if (!target.IsDead)
+		{
+			target.PlayDeathSoundSafe();
+		}
 		target.OpenDeathScreen();
 	}
 
@@ -1657,9 +1782,10 @@ public partial class Player : CharacterBody2D
 		CurrentMana = Mathf.Min(MaxManaEffective, CurrentMana + amount);
 	}
 
-	public void BroadcastCoopBuildSync()
+	public void BroadcastCoopBuildSync(float healDelta = 0.0f)
 	{
 		if (!IsCoopSession || !IsLocalPlayer) return;
+		_localBuildRevision++;
 
 		float[] scalarFloats = new float[]
 		{
@@ -1669,7 +1795,7 @@ public partial class Player : CharacterBody2D
 			BonusManaRegen,
 			BonusMoveSpeed,
 			WeaponDamageMultiplier,
-			CurrentHealth,
+			Mathf.Max(0.0f, healDelta),
 			CurrentMana,
 			Ability1CooldownScale,
 			Ability2CooldownScale,
@@ -1684,7 +1810,8 @@ public partial class Player : CharacterBody2D
 			CoinCount,
 			SkillPoints,
 			Ability1Level,
-			Ability2Level
+			Ability2Level,
+			_localBuildRevision
 		};
 
 		string[] relicIds = GetRelicIdsList().ToArray();
@@ -1736,26 +1863,27 @@ public partial class Player : CharacterBody2D
 
 		if (scalarFloats != null && scalarFloats.Length >= 8)
 		{
-			BonusMaxHealth = scalarFloats[0];
-			BonusMaxMana = scalarFloats[1];
-			BonusHealthRegen = scalarFloats[2];
-			BonusManaRegen = scalarFloats[3];
-			BonusMoveSpeed = scalarFloats[4];
-			WeaponDamageMultiplier = scalarFloats[5];
-			if (!IsDead)
+			BonusMaxHealth = Mathf.Clamp(scalarFloats[0], 0.0f, 5000.0f);
+			BonusMaxMana = Mathf.Clamp(scalarFloats[1], 0.0f, 5000.0f);
+			BonusHealthRegen = Mathf.Clamp(scalarFloats[2], 0.0f, 500.0f);
+			BonusManaRegen = Mathf.Clamp(scalarFloats[3], 0.0f, 500.0f);
+			BonusMoveSpeed = Mathf.Clamp(scalarFloats[4], 0.0f, 500.0f);
+			WeaponDamageMultiplier = Mathf.Clamp(scalarFloats[5], 0.1f, 50.0f);
+			float healDelta = Mathf.Clamp(scalarFloats[6], 0.0f, MaxHealthEffective);
+			if (!IsDead && healDelta > 0.001f)
 			{
-				CurrentHealth = Mathf.Clamp(scalarFloats[6], 1.0f, MaxHealthEffective);
+				CurrentHealth = Mathf.Clamp(CurrentHealth + healDelta, 1.0f, MaxHealthEffective);
 			}
 			CurrentMana = Mathf.Clamp(scalarFloats[7], 0.0f, MaxManaEffective);
 		}
 		if (scalarFloats != null && scalarFloats.Length >= 14)
 		{
-			Ability1CooldownScale = scalarFloats[8] > 0.01f ? scalarFloats[8] : 1.0f;
-			Ability2CooldownScale = scalarFloats[9] > 0.01f ? scalarFloats[9] : 1.0f;
-			Ability1DamageMultiplier = scalarFloats[10] > 0.01f ? scalarFloats[10] : 1.0f;
-			Ability1RadiusMultiplier = scalarFloats[11] > 0.01f ? scalarFloats[11] : 1.0f;
-			Ability2DamageMultiplier = scalarFloats[12] > 0.01f ? scalarFloats[12] : 1.0f;
-			Ability2RadiusMultiplier = scalarFloats[13] > 0.01f ? scalarFloats[13] : 1.0f;
+			Ability1CooldownScale = scalarFloats[8] > 0.01f ? Mathf.Clamp(scalarFloats[8], 0.35f, 1.0f) : 1.0f;
+			Ability2CooldownScale = scalarFloats[9] > 0.01f ? Mathf.Clamp(scalarFloats[9], 0.35f, 1.0f) : 1.0f;
+			Ability1DamageMultiplier = scalarFloats[10] > 0.01f ? Mathf.Clamp(scalarFloats[10], 0.1f, 50.0f) : 1.0f;
+			Ability1RadiusMultiplier = scalarFloats[11] > 0.01f ? Mathf.Clamp(scalarFloats[11], 1.0f, 2.5f) : 1.0f;
+			Ability2DamageMultiplier = scalarFloats[12] > 0.01f ? Mathf.Clamp(scalarFloats[12], 0.1f, 50.0f) : 1.0f;
+			Ability2RadiusMultiplier = scalarFloats[13] > 0.01f ? Mathf.Clamp(scalarFloats[13], 1.0f, 2.5f) : 1.0f;
 		}
 
 		if (scalarInts != null && scalarInts.Length >= 4)
@@ -1764,13 +1892,17 @@ public partial class Player : CharacterBody2D
 			SkillPoints = Mathf.Max(0, scalarInts[1]);
 			Ability1Level = GameLogic.ClampAbilityLevel(scalarInts[2]);
 			Ability2Level = GameLogic.ClampAbilityLevel(scalarInts[3]);
+			if (scalarInts.Length >= 5)
+			{
+				_serverAckBuildRevision = Math.Max(_serverAckBuildRevision, scalarInts[4]);
+			}
 		}
 
 		if (relicIds != null)
 		{
 			foreach (string r in relicIds)
 			{
-				if (!string.IsNullOrEmpty(r)) _relics.Add(r);
+				if (!string.IsNullOrEmpty(r) && GameLogic.FindRelic(r) != null) _relics.Add(r);
 			}
 		}
 
@@ -1783,25 +1915,50 @@ public partial class Player : CharacterBody2D
 				if (ctrl == null || ctrl.CurrentWeapon == null) continue;
 				if (i * 4 + 3 >= slotInts.Length || i * 6 + 5 >= slotFloats.Length) continue;
 
+				int iBase = i * 4;
+				int fBase = i * 6;
+				int newDmg = slotInts[iBase];
+				int newBullets = slotInts[iBase + 1];
+				int newMaxAmmo = slotInts[iBase + 2];
+				int flags = slotInts[iBase + 3];
+				bool newAllowMulti = (flags & 1) != 0;
+				bool newPiercing = (flags & 2) != 0;
+				float newCd = slotFloats[fBase];
+				float newKb = slotFloats[fBase + 1];
+				float newMana = slotFloats[fBase + 2];
+				float newSpeed = slotFloats[fBase + 3];
+				float newSpread = slotFloats[fBase + 4];
+				float newReload = slotFloats[fBase + 5];
+
+				WeaponData curW = ctrl.CurrentWeapon;
+				bool changed = curW.Damage != newDmg
+					|| curW.BulletCount != newBullets
+					|| curW.MaxAmmo != newMaxAmmo
+					|| curW.AllowMultiHit != newAllowMulti
+					|| curW.IsPiercing != newPiercing
+					|| Mathf.Abs(curW.AttackCooldown - newCd) > 0.0001f
+					|| Mathf.Abs(curW.KnockbackForce - newKb) > 0.0001f
+					|| Mathf.Abs(curW.ManaCost - newMana) > 0.0001f
+					|| Mathf.Abs(curW.BulletSpeed - newSpeed) > 0.01f
+					|| Mathf.Abs(curW.Spread - newSpread) > 0.0001f
+					|| Mathf.Abs(curW.ReloadTime - newReload) > 0.0001f;
+				if (!changed) continue;
+
 				WeaponData w = EnsureUniqueWeaponInSlot(i);
 				if (w == null) continue;
 
-				int iBase = i * 4;
-				int fBase = i * 6;
-				w.Damage = slotInts[iBase];
-				w.BulletCount = slotInts[iBase + 1];
 				int prevMaxAmmo = w.MaxAmmo;
-				w.MaxAmmo = slotInts[iBase + 2];
-				int flags = slotInts[iBase + 3];
-				w.AllowMultiHit = (flags & 1) != 0;
-				w.IsPiercing = (flags & 2) != 0;
-
-				w.AttackCooldown = slotFloats[fBase];
-				w.KnockbackForce = slotFloats[fBase + 1];
-				w.ManaCost = slotFloats[fBase + 2];
-				w.BulletSpeed = slotFloats[fBase + 3];
-				w.Spread = slotFloats[fBase + 4];
-				w.ReloadTime = slotFloats[fBase + 5];
+				w.Damage = newDmg;
+				w.BulletCount = newBullets;
+				w.MaxAmmo = newMaxAmmo;
+				w.AllowMultiHit = newAllowMulti;
+				w.IsPiercing = newPiercing;
+				w.AttackCooldown = newCd;
+				w.KnockbackForce = newKb;
+				w.ManaCost = newMana;
+				w.BulletSpeed = newSpeed;
+				w.Spread = newSpread;
+				w.ReloadTime = newReload;
 
 				ctrl.ApplyWeaponSettings();
 				if (w.MaxAmmo > prevMaxAmmo)
@@ -1822,20 +1979,38 @@ public partial class Player : CharacterBody2D
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (sender != 0 && sender != PeerId) return;
-		CharacterAbilities?.ExecuteFireballVisualAndSpawn(spawnPos, dir, damage, explosionRadius);
+		if (IsDead || Ability1Level <= 0) return;
+
+		Vector2 safeDir = dir.IsFinite() && dir.LengthSquared() > 0.0001f ? dir.Normalized() : Vector2.Right;
+		Vector2 safeSpawn = spawnPos.IsFinite() && spawnPos.DistanceSquaredTo(GlobalPosition) <= 48.0f * 48.0f
+			? spawnPos
+			: GlobalPosition;
+		float authDamage = (FireballBaseDamage + (Ability1Level - 1) * FireballDamagePerLevel) * WeaponDamageMultiplier * Ability1DamageMultiplier;
+		float authRadius = 45.0f * Mathf.Clamp(Ability1RadiusMultiplier, 1.0f, 2.5f);
+		CharacterAbilities?.ExecuteFireballVisualAndSpawn(safeSpawn, safeDir, authDamage, authRadius);
 	}
 
-	public void BroadcastActivateShieldPulse(Vector2 dashDir, float shieldDuration, float pulseDamage, float effectiveRadius, bool hasFrostAegis)
+	public void BroadcastActivateShieldPulse(Vector2 castPos, Vector2 dashDir, float shieldDuration, float pulseDamage, float effectiveRadius, bool hasFrostAegis)
 	{
-		Rpc(nameof(RpcActivateShieldPulse), dashDir, shieldDuration, pulseDamage, effectiveRadius, hasFrostAegis);
+		Rpc(nameof(RpcActivateShieldPulse), castPos, dashDir, shieldDuration, pulseDamage, effectiveRadius, hasFrostAegis);
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RpcActivateShieldPulse(Vector2 dashDir, float shieldDuration, float pulseDamage, float effectiveRadius, bool hasFrostAegis)
+	private void RpcActivateShieldPulse(Vector2 castPos, Vector2 dashDir, float shieldDuration, float pulseDamage, float effectiveRadius, bool hasFrostAegis)
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (sender != 0 && sender != PeerId) return;
-		CharacterAbilities?.ExecuteShieldPulseVisualAndHit(dashDir, shieldDuration, pulseDamage, effectiveRadius, hasFrostAegis);
+		if (IsDead || Ability2Level <= 0) return;
+
+		Vector2 safeCastPos = castPos.IsFinite() && castPos.DistanceSquaredTo(GlobalPosition) <= 48.0f * 48.0f
+			? castPos
+			: GlobalPosition;
+		Vector2 safeDashDir = dashDir.IsFinite() && dashDir.LengthSquared() > 0.0001f ? dashDir.Normalized() : Vector2.Right;
+		float authDuration = 2.5f + (Ability2Level - 1) * 0.7f;
+		float authPulse = (4.0f + Ability2Level * 3.0f) * WeaponDamageMultiplier * Ability2DamageMultiplier;
+		bool authFrost = HasRelic(GameLogic.RelicFrostAegis);
+		float authRadius = 52.0f * Mathf.Clamp(Ability2RadiusMultiplier, 1.0f, 2.5f) * (authFrost ? 1.25f : 1.0f);
+		CharacterAbilities?.ExecuteShieldPulseVisualAndHit(safeCastPos, safeDashDir, authDuration, authPulse, authRadius, authFrost);
 	}
 
 	public void BroadcastThrowBoomerang(int slotIdx, Vector2 dir, float throwDistance, float speed, float damage, float knockback)

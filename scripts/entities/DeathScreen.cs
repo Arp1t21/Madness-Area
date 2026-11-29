@@ -26,17 +26,27 @@ public partial class DeathScreen : CanvasLayer
 
 	public override void _Input(InputEvent @event)
 	{
-		if (!_introCanSkip || _introSkipped) return;
-		if ((@event is InputEventKey k && k.Pressed && !k.Echo) ||
-			(@event is InputEventMouseButton mb && mb.Pressed))
+		if (_introCanSkip && !_introSkipped)
 		{
-			_introSkipped = true;
+			if ((@event is InputEventKey k && k.Pressed && !k.Echo) ||
+				(@event is InputEventMouseButton mb && mb.Pressed))
+			{
+				_introSkipped = true;
+				GetViewport().SetInputAsHandled();
+				return;
+			}
+		}
+
+		if (@event.IsActionPressed("ui_cancel"))
+		{
 			GetViewport().SetInputAsHandled();
 		}
 	}
 
 	public override async void _Ready()
 	{
+		Name = "DeathScreen";
+		AddToGroup("ModalUI");
 		ProcessMode = ProcessModeEnum.Always;
 		Layer = 25;
 		SettingsManager.ApplyFontQualityFixes();
@@ -100,17 +110,21 @@ public partial class DeathScreen : CanvasLayer
 		fadeIn.SetPauseMode(Tween.TweenPauseMode.Process);
 		fadeIn.TweenProperty(introBox, "modulate:a", 1.0f, 0.55f);
 
-		await ToSignal(GetTree().CreateTimer(0.65, true), "timeout");
-		if (!GodotObject.IsInstanceValid(this)) return;
+		var tree = GetTree();
+		if (tree == null) return;
+		await ToSignal(tree.CreateTimer(0.65, true), "timeout");
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
 		_introCanSkip = true;
 
 		float waited = 0.0f;
-		while (waited < 2.0f && !_introSkipped && GodotObject.IsInstanceValid(this))
+		while (waited < 2.0f && !_introSkipped && GodotObject.IsInstanceValid(this) && IsInsideTree() && !IsQueuedForDeletion())
 		{
-			await ToSignal(GetTree().CreateTimer(0.1, true), "timeout");
+			tree = GetTree();
+			if (tree == null) return;
+			await ToSignal(tree.CreateTimer(0.1, true), "timeout");
 			waited += 0.1f;
 		}
-		if (!GodotObject.IsInstanceValid(this)) return;
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
 		_introCanSkip = false;
 
 		// 2. Transition to Stats screen
@@ -192,36 +206,52 @@ public partial class DeathScreen : CanvasLayer
 		rootControl.AddChild(statsCard);
 
 		var statsVBox = new VBoxContainer();
-		statsVBox.Position = new Vector2(26, 20);
-		statsVBox.Size = new Vector2(statsCard.Size.X - 52, statsCard.Size.Y - 40);
-		statsVBox.AddThemeConstantOverride("separation", 10);
+		statsVBox.Position = new Vector2(26, 18);
+		statsVBox.Size = new Vector2(statsCard.Size.X - 52, statsCard.Size.Y - 36);
+		statsVBox.AddThemeConstantOverride("separation", 8);
 		statsCard.AddChild(statsVBox);
 
 		var statsTitle = new Label();
 		statsTitle.Text = "EXPEDITION FALLEN";
 		statsTitle.VerticalAlignment = VerticalAlignment.Center;
 		statsTitle.AddThemeFontOverride("font", titleFont);
-		statsTitle.AddThemeFontSizeOverride("font_size", 42);
+		statsTitle.AddThemeFontSizeOverride("font_size", 40);
 		statsTitle.AddThemeColorOverride("font_color", DungeonVisuals.CrimsonBright);
 		DungeonVisuals.ApplyPixelOutline(statsTitle, 3);
 		statsVBox.AddChild(statsTitle);
 
 		DungeonVisuals.AddDivider(statsVBox, new Color(DungeonVisuals.Crimson.R, DungeonVisuals.Crimson.G, DungeonVisuals.Crimson.B, 0.55f), 2.0f);
 
+		var rowsScroll = new ScrollContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+			VerticalScrollMode = ScrollContainer.ScrollMode.Auto
+		};
+		statsVBox.AddChild(rowsScroll);
+
+		var rowsVBox = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+		};
+		rowsVBox.AddThemeConstantOverride("separation", 8);
+		rowsScroll.AddChild(rowsVBox);
+
 		int mins = (int)(_timePlayed / 60);
 		int secs = (int)(_timePlayed % 60);
 		string timeStr = $"{mins:D2}:{secs:D2}";
 		string weaponsStr = _weapons.Count > 0 ? string.Join(", ", _weapons).ToUpper() : "NONE";
 
-		AddStatRow("HERO", _charName.ToUpper(), DungeonVisuals.Parchment, titleFont, statsVBox);
-		AddStatRow("FLOOR REACHED", _levelReached.ToString(), DungeonVisuals.BrassGold, titleFont, statsVBox);
-		AddStatRow("TIME SURVIVED", timeStr, DungeonVisuals.Parchment, titleFont, statsVBox);
-		AddStatRow("GOLD COLLECTED", _coins.ToString(), DungeonVisuals.BrassGold, titleFont, statsVBox);
-		AddStatRow("ARSENAL", weaponsStr, DungeonVisuals.ArcaneCyan, titleFont, statsVBox);
+		AddStatRow("HERO", _charName.ToUpper(), DungeonVisuals.Parchment, titleFont, rowsVBox);
+		AddStatRow("FLOOR REACHED", _levelReached.ToString(), DungeonVisuals.BrassGold, titleFont, rowsVBox);
+		AddStatRow("TIME SURVIVED", timeStr, DungeonVisuals.Parchment, titleFont, rowsVBox);
+		AddStatRow("GOLD COLLECTED", _coins.ToString(), DungeonVisuals.BrassGold, titleFont, rowsVBox);
+		AddStatRow("ARSENAL", weaponsStr, DungeonVisuals.ArcaneCyan, titleFont, rowsVBox);
 
 		var localPlayer = NetworkManager.GetLocalPlayer(GetTree());
 		int relicCount = localPlayer?.GetRelicIdsList().Count ?? 0;
-		AddStatRow("RELICS CLAIMED", relicCount.ToString(), DungeonVisuals.Emerald, titleFont, statsVBox);
+		AddStatRow("RELICS CLAIMED", relicCount.ToString(), DungeonVisuals.Emerald, titleFont, rowsVBox);
 
 		// Back Button aligned to Stats Card
 		var backBtn = new Button();
@@ -271,6 +301,8 @@ public partial class DeathScreen : CanvasLayer
 
 	private void OnBackToMainMenuPressed()
 	{
+		SaveManager.CurrentSave = null;
+		SaveManager.ActiveSlotId = "";
 		GetTree().Paused = false;
 		Engine.TimeScale = 1.0f;
 		if (NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession)

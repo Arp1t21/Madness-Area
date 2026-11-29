@@ -62,11 +62,8 @@ public class ShopOffer
 	public int GetEffectiveCost(Player player, int levelIndex)
 	{
 		if (IsFreeDraftOffer || BaseCost <= 0) return 0;
-		int floorBonus = Mathf.Max(0, levelIndex - 1) * 2;
-		int baseScaled = BaseCost + floorBonus;
 		int boughtCount = player != null ? player.GetShopPurchaseCount(Id) : 0;
-		float mult = Mathf.Pow(1.5f, boughtCount);
-		return Mathf.Max(1, Mathf.RoundToInt(baseScaled * mult));
+		return GameLogic.CalculateShopOfferCost(BaseCost, levelIndex, boughtCount);
 	}
 }
 
@@ -405,7 +402,8 @@ public partial class SupplyAltar : Area2D, IInteractable
 					p.Ability1RadiusMultiplier += 0.18f;
 					var hud = GetTree().GetFirstNodeInGroup("HUD") as HUD;
 					hud?.UpdateAbilitiesUI();
-					return $"Fireball [Q]: {(int)Mathf.Round(p.Ability1DamageMultiplier * 100)}% DMG & {(int)Mathf.Round(p.Ability1RadiusMultiplier * 100)}% Radius!";
+					int shownRadiusPct = Mathf.Min(250, (int)Mathf.Round(p.Ability1RadiusMultiplier * 100));
+					return $"Fireball [Q]: {(int)Mathf.Round(p.Ability1DamageMultiplier * 100)}% DMG & {shownRadiusPct}% Radius!";
 				}
 			},
 			new ShopOffer
@@ -424,7 +422,8 @@ public partial class SupplyAltar : Area2D, IInteractable
 					p.Ability2RadiusMultiplier += 0.20f;
 					var hud = GetTree().GetFirstNodeInGroup("HUD") as HUD;
 					hud?.UpdateAbilitiesUI();
-					return $"Aegis Dash [V]: {p.GetAbility2CooldownMax():0.#}s CD, {(int)Mathf.Round(p.Ability2DamageMultiplier * 100)}% Pulse DMG!";
+					int shownRadiusPct = Mathf.Min(250, (int)Mathf.Round(p.Ability2RadiusMultiplier * 100));
+					return $"Aegis Dash [V]: {p.GetAbility2CooldownMax():0.#}s CD, {(int)Mathf.Round(p.Ability2DamageMultiplier * 100)}% DMG & {shownRadiusPct}% Radius!";
 				}
 			},
 			new ShopOffer
@@ -457,7 +456,7 @@ public partial class SupplyAltar : Area2D, IInteractable
 				AccentColor = new Color(1.0f, 0.78f, 0.32f),
 				IconPath = "res://assets/ui/shop_icons/extended_mag.png",
 				RequiresWeaponChoice = true,
-				IsWeaponCompatible = (w) => w != null && w.IsRanged && w.MaxAmmo < 500,
+				IsWeaponCompatible = (w) => w != null && w.UsesAmmo,
 				OnWeaponPurchase = (p, slotIdx, w) =>
 				{
 					SaveManager.ApplyUpgradeToWeaponData(w, "SINGLE_EXTENDED_MAG", out int bonusAmmo);
@@ -559,7 +558,7 @@ public partial class SupplyAltar : Area2D, IInteractable
 				AccentColor = new Color(0.45f, 1.0f, 0.65f),
 				IconPath = "res://assets/ui/shop_icons/piercing.png",
 				RequiresWeaponChoice = true,
-				IsWeaponCompatible = (w) => w != null && w.IsRanged,
+				IsWeaponCompatible = (w) => w != null && w.IsRanged && !w.IsPiercing,
 				OnWeaponPurchase = (p, slotIdx, w) =>
 				{
 					SaveManager.ApplyUpgradeToWeaponData(w, "SINGLE_PIERCING", out _);
@@ -619,18 +618,43 @@ public partial class SupplyAltar : Area2D, IInteractable
 			}
 		};
 
-		// Выбираем 4 предмета в магазин (гарантируем минимум 1 улучшение для одиночного оружия, остальные из объединенного пула)
+		// Выбираем 4 предмета в магазин (гарантируем минимум 1 совместимое улучшение для одиночного оружия, остальные из объединенного пула)
 		RolledOffers.Clear();
 
-		int firstSingleIdx = (int)(GD.Randi() % (uint)singleWeaponPool.Count);
-		RolledOffers.Add(singleWeaponPool[firstSingleIdx]);
-		singleWeaponPool.RemoveAt(firstSingleIdx);
+		var currentPlayer = _level?.Player
+			?? (IsInsideTree() ? NetworkManager.GetLocalPlayer(GetTree()) : null)
+			?? (_level != null && _level.IsInsideTree() ? NetworkManager.GetLocalPlayer(_level.GetTree()) : null);
+
+		bool PlayerHasCompatibleWeapon(ShopOffer offer)
+		{
+			if (currentPlayer == null || offer.IsWeaponCompatible == null) return true;
+			foreach (var slot in currentPlayer.WeaponSlots)
+			{
+				if (slot?.CurrentWeapon != null && offer.IsWeaponCompatible(slot.CurrentWeapon))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		var compatibleSingleOffers = new List<ShopOffer>();
+		foreach (var offer in singleWeaponPool)
+		{
+			if (PlayerHasCompatibleWeapon(offer))
+			{
+				compatibleSingleOffers.Add(offer);
+			}
+		}
+
+		var guaranteedSource = compatibleSingleOffers.Count > 0 ? compatibleSingleOffers : singleWeaponPool;
+		int firstSingleIdx = (int)(GD.Randi() % (uint)guaranteedSource.Count);
+		ShopOffer chosenSingle = guaranteedSource[firstSingleIdx];
+		RolledOffers.Add(chosenSingle);
+		singleWeaponPool.Remove(chosenSingle);
+		compatibleSingleOffers.Remove(chosenSingle);
 
 		var combinedPool = new List<ShopOffer>();
-		var currentPlayer = _level?.Player
-			?? (IsInsideTree() ? GetTree()?.GetFirstNodeInGroup("Player") as Player : null)
-			?? (_level != null && _level.IsInsideTree() ? _level.GetTree()?.GetFirstNodeInGroup("Player") as Player : null);
-
 		EnsureMilestoneRelicsRolled(currentPlayer);
 
 		foreach (var offer in generalPool)
@@ -641,10 +665,19 @@ public partial class SupplyAltar : Area2D, IInteractable
 			}
 			combinedPool.Add(offer);
 		}
-		combinedPool.AddRange(singleWeaponPool);
+		combinedPool.AddRange(compatibleSingleOffers.Count > 0 ? compatibleSingleOffers : singleWeaponPool);
 
-		// Add up to 2 unowned passive relics into normal shop rotation
-		var shopRelicPicks = GameLogic.PickRelicChoices(currentPlayer?.GetRelicIdsList(), n => (int)(GD.Randi() % (uint)n), 2);
+		// Add up to 2 unowned passive relics into normal shop rotation (excluding free milestone draft picks)
+		var excludedRelics = new HashSet<string>(StringComparer.Ordinal);
+		if (currentPlayer?.GetRelicIdsList() is List<string> ownedList)
+		{
+			foreach (string id in ownedList) excludedRelics.Add(id);
+		}
+		foreach (var mOffer in MilestoneRelicOffers)
+		{
+			if (!string.IsNullOrEmpty(mOffer?.Id)) excludedRelics.Add(mOffer.Id);
+		}
+		var shopRelicPicks = GameLogic.PickRelicChoices(excludedRelics, n => (int)(GD.Randi() % (uint)n), 2);
 		foreach (var relic in shopRelicPicks)
 		{
 			combinedPool.Add(CreateRelicOffer(relic, isFreeDraft: false));
@@ -669,15 +702,16 @@ public partial class SupplyAltar : Area2D, IInteractable
 	{
 		if (_promptLabel != null)
 		{
+			string key = SettingsManager.GetActionKeyLabel("interact", "E");
 			int floor = _level != null ? _level.CurrentLevelIndex : 1;
 			if (GameLogic.IsMilestoneRelicFloor(floor) && !HasClaimedMilestoneRelic)
 			{
-				_promptLabel.Text = "[E] Free Relic";
+				_promptLabel.Text = $"[{key}] Free Relic";
 				DungeonVisuals.StyleWorldPromptLabel(_promptLabel, DungeonVisuals.ArcaneCyan, -25.0f);
 			}
 			else
 			{
-				_promptLabel.Text = HasPurchased ? "Shop [Sold Out]" : "[E] Supply Shop";
+				_promptLabel.Text = HasPurchased ? "Shop [Sold Out]" : $"[{key}] Supply Shop";
 				DungeonVisuals.StyleWorldPromptLabel(_promptLabel, HasPurchased ? DungeonVisuals.MutedSlate : DungeonVisuals.BrassGold, -25.0f);
 			}
 		}
@@ -699,7 +733,8 @@ public partial class SupplyAltar : Area2D, IInteractable
 			GetTree().Paused = true;
 		}
 		_activeShop = new SupplyShopOverlay(player, _level, this);
-		GetTree().Root.AddChild(_activeShop);
+		Node host = (_level != null && GodotObject.IsInstanceValid(_level)) ? (Node)_level : GetTree().Root;
+		host.AddChild(_activeShop);
 	}
 
 	public Vector2 GetInteractionPosition()
@@ -777,6 +812,8 @@ public partial class SupplyShopOverlay : CanvasLayer
 	private readonly SupplyAltar _altar;
 	private Control _rootControl;
 	private Font _font;
+	private Font _boldCardFont;
+	private Font _bodyCardFont;
 	private Label _goldLabel;
 	private Label _statusLabel;
 	private Control _weaponChoiceModal;
@@ -785,15 +822,19 @@ public partial class SupplyShopOverlay : CanvasLayer
 	private bool _showingMilestoneDraft = false;
 	private readonly List<OfferCardUI> _offerCards = new();
 
+	public SupplyShopOverlay() : this(null, null, null) { }
+
 	public SupplyShopOverlay(Player player, Level level, SupplyAltar altar)
 	{
 		_player = player;
 		_level = level;
 		_altar = altar;
+		Name = "SupplyShopOverlay";
 	}
 
 	public override void _Ready()
 	{
+		AddToGroup("ModalUI");
 		ProcessMode = ProcessModeEnum.Always;
 		Layer = 20;
 		SettingsManager.ApplyFontQualityFixes();
@@ -833,6 +874,8 @@ public partial class SupplyShopOverlay : CanvasLayer
 		panel.AddChild(vbox);
 
 		_font = GameResourceCache.GetSilverFont();
+		_boldCardFont = GameResourceCache.CreateFontVariation(_font, embolden: 0.24f, spacingGlyph: 1);
+		_bodyCardFont = GameResourceCache.CreateFontVariation(_font, embolden: 0.15f, spacingGlyph: 1, spacingTop: 1, spacingBottom: 1);
 		Font boldTitleFont = GameResourceCache.CreateFontVariation(_font, embolden: 0.22f, spacingGlyph: 1);
 
 		_titleLabel = new Label();
@@ -942,6 +985,8 @@ public partial class SupplyShopOverlay : CanvasLayer
 				}
 			}
 		}
+
+		MainMenu.ConnectButtonSounds(_cardsHBox);
 	}
 
 	private int GetCurrentLevelIndex()
@@ -951,8 +996,8 @@ public partial class SupplyShopOverlay : CanvasLayer
 
 	private void AddOfferCard(Control parent, Font font, ShopOffer offer)
 	{
-		Font boldCardFont = GameResourceCache.CreateFontVariation(font, embolden: 0.24f, spacingGlyph: 1);
-		Font bodyCardFont = GameResourceCache.CreateFontVariation(font, embolden: 0.15f, spacingGlyph: 1, spacingTop: 1, spacingBottom: 1);
+		Font boldCardFont = _boldCardFont ?? font;
+		Font bodyCardFont = _bodyCardFont ?? font;
 
 		var cardPanel = new PanelContainer();
 		cardPanel.CustomMinimumSize = new Vector2(202, 328);
@@ -1023,9 +1068,15 @@ public partial class SupplyShopOverlay : CanvasLayer
 		iconRect.TextureFilter = CanvasItem.TextureFilterEnum.Nearest;
 
 		string iconPath = offer.GetEffectiveIconPath();
-		Texture2D tex = GameLogic.FindRelic(offer.Id) != null
-			? DungeonVisuals.GetRelicIconTexture(offer.Id)
-			: GD.Load<Texture2D>(iconPath);
+		Texture2D tex = null;
+		if (!string.IsNullOrEmpty(iconPath) && ResourceLoader.Exists(iconPath))
+		{
+			tex = GD.Load<Texture2D>(iconPath);
+		}
+		if (tex == null && GameLogic.FindRelic(offer.Id) != null)
+		{
+			tex = DungeonVisuals.GetRelicIconTexture(offer.Id);
+		}
 		if (tex != null)
 		{
 			iconRect.Texture = tex;
@@ -1162,13 +1213,20 @@ public partial class SupplyShopOverlay : CanvasLayer
 
 	private void CompleteOfferPurchase(ShopOffer offer, int cost, int weaponSlotIndex)
 	{
-		if (_player == null || _altar == null || offer.IsPurchased) return;
+		if (_player == null || !GodotObject.IsInstanceValid(_player) || _player.IsDead || _altar == null || offer.IsPurchased) return;
 		if (offer.CanPurchase != null && !offer.CanPurchase(_player)) return;
-		if (_player.CoinCount < cost) return;
+		int effectiveCost = offer.GetEffectiveCost(_player, GetCurrentLevelIndex());
+		if (_player.CoinCount < effectiveCost) return;
 
+		float hpBefore = _player.CurrentHealth;
 		string msg;
 		if (offer.RequiresWeaponChoice)
 		{
+			WeaponData currentSlotWeapon = (weaponSlotIndex >= 0 && weaponSlotIndex < _player.WeaponSlots.Count)
+				? _player.WeaponSlots[weaponSlotIndex]?.CurrentWeapon
+				: null;
+			if (currentSlotWeapon == null) return;
+			if (offer.IsWeaponCompatible != null && !offer.IsWeaponCompatible(currentSlotWeapon)) return;
 			WeaponData uniqueWeapon = _player.EnsureUniqueWeaponInSlot(weaponSlotIndex);
 			if (uniqueWeapon == null) return;
 			msg = offer.OnWeaponPurchase != null
@@ -1180,14 +1238,15 @@ public partial class SupplyShopOverlay : CanvasLayer
 			msg = offer.OnPurchase != null ? offer.OnPurchase(_player, _level, _altar) : "Purchased!";
 		}
 
-		_player.CoinCount -= cost;
+		float healDelta = Mathf.Max(0.0f, _player.CurrentHealth - hpBefore);
+		_player.CoinCount -= effectiveCost;
 		if (!offer.IsFreeDraftOffer)
 		{
 			_player.RecordShopPurchase(offer.Id);
 		}
 		offer.IsPurchased = true;
 		_altar.UpdatePromptText();
-		_player.BroadcastCoopBuildSync();
+		_player.BroadcastCoopBuildSync(healDelta);
 
 		if (_statusLabel != null)
 		{
@@ -1281,7 +1340,7 @@ public partial class SupplyShopOverlay : CanvasLayer
 					? w.WeaponName.ToUpper()
 					: System.IO.Path.GetFileNameWithoutExtension(w.GetEffectiveResourcePath()).ToUpper();
 
-				string ammoInfo = (w.IsRanged && w.MaxAmmo < 500) ? $"Ammo {w.MaxAmmo}, Rld {w.ReloadTime:0.##}s" : "Melee / No Mag";
+				string ammoInfo = w.UsesAmmo ? $"Ammo {w.MaxAmmo}, Rld {w.ReloadTime:0.##}s" : (w.IsContinuousLaser ? "Continuous Beam" : "Melee / No Mag");
 				string manaInfo = w.ManaCost > 0.01f ? $", Mana {w.ManaCost:0.#}" : "";
 
 				var wTex = WeaponShowcaseSlot.ExtractWeaponTextureStatic(w);
@@ -1338,7 +1397,9 @@ public partial class SupplyShopOverlay : CanvasLayer
 
 		if (_goldLabel != null)
 		{
-			_goldLabel.Text = $"GOLD: {_player.CoinCount}   |   HP: {(int)_player.CurrentHealth}/{(int)_player.MaxHealthEffective} (Regen {_player.HealthRegenEffective:0.#}/s)   |   MP: {(int)_player.CurrentMana}/{(int)_player.MaxManaEffective}";
+			int dispHp = _player.CurrentHealth > 0.0f ? Mathf.Max(1, Mathf.CeilToInt(_player.CurrentHealth)) : 0;
+			int dispMaxHp = Mathf.Max(1, Mathf.CeilToInt(_player.MaxHealthEffective));
+			_goldLabel.Text = $"GOLD: {_player.CoinCount}   |   HP: {dispHp}/{dispMaxHp} (Regen {_player.HealthRegenEffective:0.#}/s)   |   MP: {(int)_player.CurrentMana}/{(int)_player.MaxManaEffective}";
 		}
 
 		int levelIndex = GetCurrentLevelIndex();

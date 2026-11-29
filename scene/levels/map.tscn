@@ -1,12 +1,9 @@
-[gd_scene load_steps=26 format=4 uid="uid://bpawa80t2jbid"]
+[gd_scene load_steps=21 format=4 uid="uid://bpawa80t2jbid"]
 
 [ext_resource type="TileSet" uid="uid://begr6bvrdcl6" path="res://data/levels/floor.tres" id="1_4iehl"]
 [ext_resource type="Texture2D" uid="uid://ju25tsuildlp" path="res://assets/objects/atlas_floor-16x16.png" id="1_6kev5"]
 [ext_resource type="Texture2D" uid="uid://bc3xe0aip7m08" path="res://assets/objects/0x72_DungeonTilesetII_v1.7.png" id="2_belxq"]
 [ext_resource type="Texture2D" uid="uid://cyh62efmw3nvp" path="res://assets/objects/atlas_walls_high-16x32.png" id="3_204cd"]
-[ext_resource type="Script" uid="uid://ck51wrradc8c5" path="res://scripts/entities/Door.cs" id="4_xcmpg"]
-[ext_resource type="Texture2D" uid="uid://b1ecidi4mtcn4" path="res://assets/objects/door_closed.png" id="5_204cd"]
-[ext_resource type="Texture2D" uid="uid://dc1yvpkd8mxyo" path="res://assets/objects/door_opened.png" id="6_c43sm"]
 [ext_resource type="Texture2D" uid="uid://dld44t8ts8g6q" path="res://assets/objects/closed_chest.png" id="8_2y4h4"]
 [ext_resource type="Texture2D" uid="uid://u5griqk2hr6q" path="res://assets/objects/open_chest.png" id="9_c6gtq"]
 [ext_resource type="Script" uid="uid://rds2h845qs2k" path="res://scripts/entities/Chest.cs" id="10_chest_script"]
@@ -200,24 +197,6 @@ size = Vector2(32, 32)
 
 [sub_resource type="CircleShape2D" id="CircleShape2D_j16kf"]
 
-[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_tmxlf"]
-texture = ExtResource("2_belxq")
-1:16/0 = 0
-1:16/0/physics_layer_0/polygon_0/points = PackedVector2Array(-8, -8, 8, -8, 8, 8, -8, 8)
-1:15/0 = 0
-1:15/0/physics_layer_0/polygon_0/points = PackedVector2Array(-8, 4.3166103, 3.956892, 4.136751, 4.3166084, -0.17985725, 8, -5.935337, 8, 8, -8, 8)
-4:15/0 = 0
-4:15/0/physics_layer_0/polygon_0/points = PackedVector2Array(-4.136751, 4.136751, 8, 3.956892, 8, 8, -8, 8, -8, -5.3957615, -4.856186, -1.2590103)
-4:16/0 = 0
-4:16/0/physics_layer_0/polygon_0/points = PackedVector2Array(-8, -8, 8, -8, 8, 8, -8, 8)
-
-[sub_resource type="TileSet" id="TileSet_ioxqr"]
-physics_layer_0/collision_layer = 1
-terrain_set_0/mode = 0
-terrain_set_0/terrain_0/name = "DoorWalls"
-terrain_set_0/terrain_0/color = Color(0.5, 0.34375, 0.25, 1)
-sources/0 = SubResource("TileSetAtlasSource_tmxlf")
-
 [node name="Map" type="Node2D"]
 
 [node name="Floor" type="TileMapLayer" parent="."]
@@ -243,30 +222,6 @@ tile_set = SubResource("TileSet_c43sm")
 [node name="Spikes" type="TileMapLayer" parent="."]
 tile_set = SubResource("TileSet_2y4h4")
 
-[node name="Door" type="StaticBody2D" parent="."]
-position = Vector2(0, -288)
-physics_material_override = SubResource("PhysicsMaterial_2y4h4")
-script = ExtResource("4_xcmpg")
-ClosedTexture = ExtResource("5_204cd")
-OpenTexture = ExtResource("6_c43sm")
-
-[node name="Sprite2D" type="Sprite2D" parent="Door"]
-
-[node name="CollisionShape2D" type="CollisionShape2D" parent="Door"]
-shape = SubResource("RectangleShape2D_c6gtq")
-
-[node name="Area2D" type="Area2D" parent="Door"]
-collision_layer = 0
-collision_mask = 2
-
-[node name="CollisionShape2D" type="CollisionShape2D" parent="Door/Area2D"]
-scale = Vector2(1.2, 1.2)
-shape = SubResource("CircleShape2D_j16kf")
-
-[node name="DoorWalls" type="TileMapLayer" parent="Door"]
-tile_map_data = PackedByteArray("AAD+////AAABAA8AAAD+/wAAAAABABAAAAABAP//AAAEAA8AAAABAAAAAAAEABAAAAA=")
-tile_set = SubResource("TileSet_ioxqr")
-
 [node name="Chest" type="StaticBody2D" parent="."]
 visible = false
 position = Vector2(0, -576)
@@ -282,7 +237,7 @@ shape = SubResource("RectangleShape2D_c6gtq")
 
 [node name="Area2D" type="Area2D" parent="Chest"]
 collision_layer = 0
-collision_mask = 2
+collision_mask = 16
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="Chest/Area2D"]
 scale = Vector2(1.2, 1.2)

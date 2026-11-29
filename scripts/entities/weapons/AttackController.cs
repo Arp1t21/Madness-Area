@@ -20,23 +20,41 @@ public partial class AttackController : Node2D
 	private System.Collections.Generic.HashSet<ulong> _hitEnemies = new System.Collections.Generic.HashSet<ulong>();
 
 	private int _currentAmmo = 0;
+	private bool _ammoInitialized = false;
 	private bool _isReloading = false;
+	private int _reloadToken = 0;
 	private float _reloadElapsed = 0.0f;
 	private bool _playedEmptySoundThisPress = false;
 	private WeaponData _instantiatedWeapon;
+	private PackedScene _instantiatedVisualPrefab;
+	private string _instantiatedWeaponPath = "";
+	private readonly List<Sprite2D> _cachedSlashSprites = new List<Sprite2D>();
+	private Marker2D _cachedMuzzle;
+	private CpuParticles2D _cachedSleeveParticles;
 
 	private bool _laserTriggerHeld = false;
-	private float _laserTickAccumulator = 0.0f;
+	private bool _remoteLaserActiveSent = false;
+	private double _nextLaserTickTimeSec = 0.0;
 	private float _laserSoundCooldown = 0.0f;
 	private float _laserNoManaWarnCooldown = 0.0f;
 	private Line2D _laserOuterLine;
 	private Line2D _laserCoreLine;
 	private PointLight2D _laserEndLight;
 
+	// Reusable per-tick buffers for UpdateContinuousLaser to avoid GC churn at 60 Hz
+	private readonly Godot.Collections.Array<Rid> _laserExcludeRids = new Godot.Collections.Array<Rid>();
+	private readonly List<Vector2> _laserPoints = new List<Vector2>(8);
+	private readonly List<(Vector2 start, Vector2 end)> _laserSegments = new List<(Vector2, Vector2)>(8);
+	private readonly List<(Vector2 pos, Vector2 norm)> _laserBouncePoints = new List<(Vector2, Vector2)>(4);
+	private readonly List<Enemy> _laserEnemies = new List<Enemy>(32);
+	private readonly HashSet<ulong> _laserDirectHitIds = new HashSet<ulong>();
+	private readonly List<Vector2> _laserSplashCenters = new List<Vector2>(16);
+	private readonly HashSet<ulong> _laserSplashHitIds = new HashSet<ulong>();
+
 	public int CurrentAmmo => _currentAmmo;
 	public int MaxAmmo => CurrentWeapon?.MaxAmmo ?? 0;
 	public bool IsReloading => _isReloading;
-	public bool UsesAmmo => CurrentWeapon != null && CurrentWeapon.IsRanged && CurrentWeapon.MaxAmmo < 500;
+	public bool UsesAmmo => CurrentWeapon != null && CurrentWeapon.UsesAmmo;
 	public float ReloadProgress => (_isReloading && CurrentWeapon != null && CurrentWeapon.ReloadTime > 0.01f)
 		? Mathf.Clamp(_reloadElapsed / CurrentWeapon.ReloadTime, 0f, 1f)
 		: 0f;
@@ -66,28 +84,33 @@ public partial class AttackController : Node2D
 
 	public void Deactivate()
 	{
-		if (_laserTriggerHeld && IsCoopLocalShooter)
+		if (_remoteLaserActiveSent && IsCoopLocalShooter)
 		{
 			Rpc(nameof(RpcSetRemoteLaserActive), false);
+			_remoteLaserActiveSent = false;
 		}
 		Visible = false;
-		if (_animPlayer != null)
+		SetProcess(false);
+		SetPhysicsProcess(false);
+		if (GodotObject.IsInstanceValid(_animPlayer))
 		{
-			_animPlayer.Stop();
+			// keepState: true avoids synchronously toggling CollisionShape2D.Disabled during physics query flush
+			_animPlayer.Stop(true);
 			_animPlayer.SpeedScale = 1.0f;
+			CallDeferred(nameof(ResetStoppedAnimDeferred));
 		}
-		if (_animSpriteNode != null)
+		if (GodotObject.IsInstanceValid(_animSpriteNode))
 		{
 			_animSpriteNode.Stop();
 			_animSpriteNode.SpeedScale = 1.0f;
 		}
+		_reloadToken++;
 		_isReloading = false;
 		_reloadElapsed = 0.0f;
 		_laserTriggerHeld = false;
-		_laserTickAccumulator = 0.0f;
 		StopLaserVisuals();
 
-		if (_visualContainer != null)
+		if (GodotObject.IsInstanceValid(_visualContainer))
 		{
 			var area = _visualContainer.GetNodeOrNull<Area2D>("Area2D") ??
 					   _visualContainer.GetChildren().Cast<Node>().OfType<Area2D>().FirstOrDefault();
@@ -106,8 +129,25 @@ public partial class AttackController : Node2D
 		_playedEmptySoundThisPress = false;
 	}
 
+	private void ResetStoppedAnimDeferred()
+	{
+		if (!Visible && GodotObject.IsInstanceValid(_animPlayer) && !_animPlayer.IsPlaying())
+		{
+			_animPlayer.Stop(false);
+		}
+	}
+
+	public void ResetAmmoForNewWeapon()
+	{
+		_ammoInitialized = false;
+		_reloadToken++;
+		_isReloading = false;
+		_reloadElapsed = 0.0f;
+	}
+
 	public override void _ExitTree()
 	{
+		_reloadToken++;
 		StopLaserVisuals();
 		base._ExitTree();
 	}
@@ -116,28 +156,30 @@ public partial class AttackController : Node2D
 	{
 		if (CurrentWeapon == null || !CurrentWeapon.IsContinuousLaser)
 		{
-			if (_laserTriggerHeld && IsCoopLocalShooter)
+			if (_remoteLaserActiveSent && IsCoopLocalShooter)
 			{
 				Rpc(nameof(RpcSetRemoteLaserActive), false);
+				_remoteLaserActiveSent = false;
 			}
 			_laserTriggerHeld = false;
 			StopLaserVisuals();
 			return;
 		}
 
-		bool changed = held != _laserTriggerHeld;
-		if (held && !_laserTriggerHeld)
-		{
-			_laserTickAccumulator = GetEffectiveAttackCooldown();
-		}
 		_laserTriggerHeld = held;
 		if (!held)
 		{
 			StopLaserVisuals();
+			if (_remoteLaserActiveSent && IsCoopLocalShooter)
+			{
+				Rpc(nameof(RpcSetRemoteLaserActive), false);
+				_remoteLaserActiveSent = false;
+			}
 		}
-		if (changed && IsCoopLocalShooter)
+		else if (!_remoteLaserActiveSent && IsCoopLocalShooter)
 		{
-			Rpc(nameof(RpcSetRemoteLaserActive), held);
+			Rpc(nameof(RpcSetRemoteLaserActive), true);
+			_remoteLaserActiveSent = true;
 		}
 	}
 
@@ -145,10 +187,7 @@ public partial class AttackController : Node2D
 	private void RpcSetRemoteLaserActive(bool active)
 	{
 		if (!_isPlayerOwned || _player == null || Multiplayer.GetRemoteSenderId() != _player.PeerId) return;
-		if (active && !_laserTriggerHeld)
-		{
-			_laserTickAccumulator = GetEffectiveAttackCooldown();
-		}
+		if (active && _player.IsDead) return;
 		_laserTriggerHeld = active;
 		if (!active)
 		{
@@ -208,21 +247,39 @@ public partial class AttackController : Node2D
 
 	public void ApplyWeaponSettings()
 	{
-		if (CurrentWeapon == null || _timer == null) return;
+		if (CurrentWeapon == null || _timer == null)
+		{
+			SetProcess(false);
+			SetPhysicsProcess(false);
+			return;
+		}
 
+		if (_remoteLaserActiveSent && IsCoopLocalShooter)
+		{
+			Rpc(nameof(RpcSetRemoteLaserActive), false);
+			_remoteLaserActiveSent = false;
+		}
 		_laserTriggerHeld = false;
-		_laserTickAccumulator = 0.0f;
 		StopLaserVisuals();
 
 		_timer.WaitTime = Mathf.Max(0.01f, CurrentWeapon.AttackCooldown);
 
-		if (_instantiatedWeapon != CurrentWeapon && !_isReloading)
+		string newWeaponPath = CurrentWeapon.GetEffectiveResourcePath() ?? "";
+		bool weaponIdentityChanged = _instantiatedWeapon == null
+			|| (!string.IsNullOrEmpty(newWeaponPath) && !string.Equals(_instantiatedWeaponPath, newWeaponPath, StringComparison.OrdinalIgnoreCase))
+			|| (string.IsNullOrEmpty(newWeaponPath) && _instantiatedWeapon != CurrentWeapon);
+
+		if (!_ammoInitialized || weaponIdentityChanged)
 		{
 			_currentAmmo = CurrentWeapon.MaxAmmo;
+			_ammoInitialized = true;
+			_reloadToken++;
+			_isReloading = false;
+			_reloadElapsed = 0.0f;
 		}
-		else if (_currentAmmo <= 0 && !_isReloading)
+		else
 		{
-			_currentAmmo = CurrentWeapon.MaxAmmo;
+			_currentAmmo = Mathf.Clamp(_currentAmmo, 0, CurrentWeapon.MaxAmmo);
 		}
 
 		_isPlayerOwned = false;
@@ -237,7 +294,8 @@ public partial class AttackController : Node2D
 			pNode = pNode.GetParent();
 		}
 
-		if (_visualContainer != null && _instantiatedWeapon != CurrentWeapon)
+		bool visualPrefabChanged = _instantiatedVisualPrefab != CurrentWeapon.WeaponVisualPrefab;
+		if (_visualContainer != null && (weaponIdentityChanged || visualPrefabChanged))
 		{
 			_visualContainer.QueueFree();
 			_visualContainer = null;
@@ -246,13 +304,19 @@ public partial class AttackController : Node2D
 			_weaponSpriteNode = null;
 			_animSpriteNode = null;
 			_animPlayer = null;
+			_cachedSlashSprites.Clear();
+			_cachedMuzzle = null;
+			_cachedSleeveParticles = null;
 		}
+
+		_instantiatedWeapon = CurrentWeapon;
+		_instantiatedWeaponPath = newWeaponPath;
 
 		if (_visualContainer == null && CurrentWeapon.WeaponVisualPrefab != null)
 		{
 			_visualContainer = CurrentWeapon.WeaponVisualPrefab.Instantiate() as Node2D;
 			AddChild(_visualContainer);
-			_instantiatedWeapon = CurrentWeapon;
+			_instantiatedVisualPrefab = CurrentWeapon.WeaponVisualPrefab;
 
 			_rangedVisual = _visualContainer as RangedWeaponVisual ?? _visualContainer.GetNodeOrNull<RangedWeaponVisual>(".");
 			_meleeVisual = _visualContainer as MeleeWeaponVisual ?? _visualContainer.GetNodeOrNull<MeleeWeaponVisual>(".");
@@ -267,24 +331,36 @@ public partial class AttackController : Node2D
 
 			if (_animSpriteNode != null)
 			{
-				_animSpriteNode.AnimationFinished += () =>
+				var capturedSprite = _animSpriteNode;
+				capturedSprite.AnimationFinished += () =>
 				{
-					if (_animSpriteNode.Animation != "idle" && _animSpriteNode.SpriteFrames.HasAnimation("idle"))
+					if (!GodotObject.IsInstanceValid(this) || !GodotObject.IsInstanceValid(capturedSprite) || capturedSprite.SpriteFrames == null) return;
+					if (_isReloading && capturedSprite.Animation == "reload") return;
+					if (capturedSprite.Animation != "idle" && capturedSprite.SpriteFrames.HasAnimation("idle"))
 					{
-						_animSpriteNode.Play("idle");
+						capturedSprite.Play("idle");
 					}
 				};
-				_animSpriteNode.AnimationLooped += () =>
+				capturedSprite.AnimationLooped += () =>
 				{
-					if (_animSpriteNode.Animation != "idle" && _animSpriteNode.SpriteFrames.HasAnimation("idle"))
+					if (!GodotObject.IsInstanceValid(this) || !GodotObject.IsInstanceValid(capturedSprite) || capturedSprite.SpriteFrames == null) return;
+					if (_isReloading && capturedSprite.Animation == "reload") return;
+					if (capturedSprite.Animation != "idle" && capturedSprite.SpriteFrames.HasAnimation("idle"))
 					{
-						_animSpriteNode.Play("idle");
+						capturedSprite.Play("idle");
 					}
 				};
 			}
 
 			_animPlayer = _visualContainer.GetNodeOrNull<AnimationPlayer>("AnimationPlayer") ??
 						  _visualContainer.GetChildren().Cast<Node>().OfType<AnimationPlayer>().FirstOrDefault();
+
+			_cachedMuzzle = _visualContainer.GetNodeOrNull<Marker2D>("Muzzle") ??
+							_visualContainer.GetChildren().Cast<Node>().OfType<Marker2D>().FirstOrDefault();
+			_cachedSleeveParticles = _visualContainer.GetNodeOrNull<CpuParticles2D>("CPUParticles2DSleeve") ??
+									 _visualContainer.GetNodeOrNull<CpuParticles2D>("CPUParticles2D");
+			_cachedSlashSprites.Clear();
+			CollectSlashSprites(_visualContainer);
 
 			var area = _visualContainer.GetNodeOrNull<Area2D>("Area2D") ??
 					   _visualContainer.GetChildren().Cast<Node>().OfType<Area2D>().FirstOrDefault();
@@ -294,20 +370,25 @@ public partial class AttackController : Node2D
 			}
 		}
 
-		HideSlashes(_visualContainer);
+		HideCachedSlashes();
 
-		if (_animSpriteNode != null && _animSpriteNode.SpriteFrames.HasAnimation("idle"))
+		if (GodotObject.IsInstanceValid(_animSpriteNode) && _animSpriteNode.SpriteFrames != null && _animSpriteNode.SpriteFrames.HasAnimation("idle") && !_isReloading)
 		{
 			_animSpriteNode.Play("idle");
 		}
-		if (_animPlayer != null && _animPlayer.HasAnimation("RESET"))
+		if (GodotObject.IsInstanceValid(_animPlayer) && _animPlayer.HasAnimation("RESET") && !IsAttacking)
 		{
 			_animPlayer.Play("RESET");
 		}
+
+		SetProcess(Visible);
+		SetPhysicsProcess(Visible);
 	}
 
 	public override void _Process(double delta)
 	{
+		if (!Visible) return;
+
 		if (_isReloading)
 		{
 			_reloadElapsed += (float)delta;
@@ -315,7 +396,7 @@ public partial class AttackController : Node2D
 
 		if (!IsAttacking)
 		{
-			HideSlashes(_visualContainer);
+			HideCachedSlashes();
 		}
 
 		if (!(CurrentWeapon != null && !CurrentWeapon.IsRanged && IsAttacking))
@@ -342,6 +423,7 @@ public partial class AttackController : Node2D
 
 	public override void _PhysicsProcess(double delta)
 	{
+		if (!Visible) return;
 		UpdateContinuousLaser((float)delta);
 	}
 
@@ -417,6 +499,11 @@ public partial class AttackController : Node2D
 		if (!_isPlayerOwned || !Visible || _isReloading || CurrentWeapon == null || !CurrentWeapon.IsContinuousLaser || !_laserTriggerHeld || _player == null || !GodotObject.IsInstanceValid(_player) || _player.CurrentHealth <= 0)
 		{
 			StopLaserVisuals();
+			if (_remoteLaserActiveSent && IsCoopLocalShooter)
+			{
+				Rpc(nameof(RpcSetRemoteLaserActive), false);
+				_remoteLaserActiveSent = false;
+			}
 			return;
 		}
 
@@ -429,26 +516,29 @@ public partial class AttackController : Node2D
 				_laserNoManaWarnCooldown = 0.65f;
 			}
 			StopLaserVisuals();
+			if (_remoteLaserActiveSent && IsCoopLocalShooter)
+			{
+				Rpc(nameof(RpcSetRemoteLaserActive), false);
+				_remoteLaserActiveSent = false;
+			}
 			return;
 		}
 
 		if (_player.IsLocalPlayer)
 		{
 			_player.CurrentMana = Mathf.Max(0.0f, _player.CurrentMana - manaDrain);
+			if (!_remoteLaserActiveSent && IsCoopLocalShooter)
+			{
+				Rpc(nameof(RpcSetRemoteLaserActive), true);
+				_remoteLaserActiveSent = true;
+			}
 		}
 
 		Vector2 targetPos = GetTargetPosition();
 		UpdateWeaponOrientation(targetPos);
 
-		Marker2D muzzle = null;
-		if (_visualContainer != null)
-		{
-			muzzle = _visualContainer.GetNodeOrNull<Marker2D>("Muzzle") ??
-					 _visualContainer.GetChildren().Cast<Node>().OfType<Marker2D>().FirstOrDefault();
-		}
-
 		Vector2 ownerPos = _ownerNode != null && GodotObject.IsInstanceValid(_ownerNode) ? _ownerNode.GlobalPosition : GlobalPosition;
-		Vector2 muzzlePos = muzzle != null ? muzzle.GlobalPosition : GlobalPosition;
+		Vector2 muzzlePos = GetMuzzleGlobalPosition();
 		Vector2 dir = targetPos - muzzlePos;
 		if (dir.LengthSquared() < 0.0001f)
 		{
@@ -459,13 +549,13 @@ public partial class AttackController : Node2D
 			dir = dir.Normalized();
 		}
 
-		var excludeWallRids = new Godot.Collections.Array<Rid>();
-		excludeWallRids.Add(_player.GetRid());
+		_laserExcludeRids.Clear();
+		_laserExcludeRids.Add(_player.GetRid());
 		foreach (Node en in GetTree().GetNodesInGroup("Enemies"))
 		{
 			if (en is CollisionObject2D co && GodotObject.IsInstanceValid(co))
 			{
-				excludeWallRids.Add(co.GetRid());
+				_laserExcludeRids.Add(co.GetRid());
 			}
 		}
 
@@ -473,7 +563,7 @@ public partial class AttackController : Node2D
 		if (spaceState != null && ownerPos.DistanceSquaredTo(muzzlePos) > 0.25f)
 		{
 			var preQuery = PhysicsRayQueryParameters2D.Create(ownerPos, muzzlePos, 1u);
-			preQuery.Exclude = excludeWallRids;
+			preQuery.Exclude = _laserExcludeRids;
 			var preHit = spaceState.IntersectRay(preQuery);
 			if (preHit.Count > 0)
 			{
@@ -489,12 +579,13 @@ public partial class AttackController : Node2D
 		float maxTotalRange = (CurrentWeapon.AttackRange > 0 ? CurrentWeapon.AttackRange : 360.0f) * (hasPrism ? 1.45f : 1.0f);
 		float remainingRange = maxTotalRange;
 
-		var points = new List<Vector2> { muzzlePos };
-		var segments = new List<(Vector2 start, Vector2 end)>();
+		_laserPoints.Clear();
+		_laserPoints.Add(muzzlePos);
+		_laserSegments.Clear();
+		_laserBouncePoints.Clear();
 		Vector2 segStart = muzzlePos;
 		Vector2 segDir = dir;
 		bool endHitWall = false;
-		var wallBouncePoints = new List<(Vector2 pos, Vector2 norm)>();
 
 		for (int b = 0; b <= maxBounces && remainingRange > 1.0f; b++)
 		{
@@ -506,7 +597,7 @@ public partial class AttackController : Node2D
 				for (int skip = 0; skip < 8; skip++)
 				{
 					var query = PhysicsRayQueryParameters2D.Create(probeStart, rayEnd, 1u);
-					query.Exclude = excludeWallRids;
+					query.Exclude = _laserExcludeRids;
 					var hit = spaceState.IntersectRay(query);
 					if (hit.Count == 0) break;
 
@@ -515,7 +606,7 @@ public partial class AttackController : Node2D
 					{
 						if (colliderObj is CollisionObject2D skipCo)
 						{
-							excludeWallRids.Add(skipCo.GetRid());
+							_laserExcludeRids.Add(skipCo.GetRid());
 							probeStart = hit["position"].AsVector2() + segDir * 0.5f;
 							continue;
 						}
@@ -525,10 +616,10 @@ public partial class AttackController : Node2D
 					Vector2 hitNorm = hit["normal"].AsVector2();
 					hitNorm = hitNorm.LengthSquared() > 0.01f ? hitNorm.Normalized() : -segDir;
 
-					segments.Add((segStart, hitPos));
-					points.Add(hitPos);
+					_laserSegments.Add((segStart, hitPos));
+					_laserPoints.Add(hitPos);
 					remainingRange -= segStart.DistanceTo(hitPos);
-					wallBouncePoints.Add((hitPos, hitNorm));
+					_laserBouncePoints.Add((hitPos, hitNorm));
 					endHitWall = true;
 
 					if (b < maxBounces && remainingRange > 4.0f)
@@ -545,8 +636,8 @@ public partial class AttackController : Node2D
 			if (bouncedThisStep) continue;
 			if (!endHitWall)
 			{
-				segments.Add((segStart, rayEnd));
-				points.Add(rayEnd);
+				_laserSegments.Add((segStart, rayEnd));
+				_laserPoints.Add(rayEnd);
 			}
 			break;
 		}
@@ -560,22 +651,23 @@ public partial class AttackController : Node2D
 			beamColor = beamColor.Lerp(new Color(0.65f, 0.48f, 1.0f, 1.0f), 0.25f);
 		}
 		float pulse = 1.0f + 0.16f * Mathf.Sin((float)Time.GetTicksMsec() * 0.032f);
+		Vector2[] pointsArray = _laserPoints.ToArray();
 
 		if (GodotObject.IsInstanceValid(_laserOuterLine))
 		{
-			_laserOuterLine.Points = points.ToArray();
+			_laserOuterLine.Points = pointsArray;
 			_laserOuterLine.Width = (hasPrism ? 8.0f : 6.4f) * pulse;
 			_laserOuterLine.DefaultColor = new Color(beamColor.R, beamColor.G, beamColor.B, 0.45f);
 		}
 		if (GodotObject.IsInstanceValid(_laserCoreLine))
 		{
-			_laserCoreLine.Points = points.ToArray();
+			_laserCoreLine.Points = pointsArray;
 			_laserCoreLine.Width = 2.4f * pulse;
 			_laserCoreLine.DefaultColor = new Color(0.94f, 0.99f, 1.0f, 0.96f);
 		}
 		if (GodotObject.IsInstanceValid(_laserEndLight))
 		{
-			_laserEndLight.GlobalPosition = points[points.Count - 1];
+			_laserEndLight.GlobalPosition = _laserPoints[_laserPoints.Count - 1];
 			_laserEndLight.Color = beamColor;
 			_laserEndLight.Energy = 0.78f + 0.14f * pulse;
 		}
@@ -593,7 +685,7 @@ public partial class AttackController : Node2D
 			{
 				if (node is ExplosiveBomb bomb && GodotObject.IsInstanceValid(bomb))
 				{
-					foreach (var (s, e) in segments)
+					foreach (var (s, e) in _laserSegments)
 					{
 						if (bomb.GlobalPosition.DistanceSquaredTo(Geometry2D.GetClosestPointToSegment(bomb.GlobalPosition, s, e)) <= 11.0f * 11.0f)
 						{
@@ -608,7 +700,7 @@ public partial class AttackController : Node2D
 			{
 				if (node is MimicChest mimic && GodotObject.IsInstanceValid(mimic))
 				{
-					foreach (var (s, e) in segments)
+					foreach (var (s, e) in _laserSegments)
 					{
 						if (mimic.GlobalPosition.DistanceSquaredTo(Geometry2D.GetClosestPointToSegment(mimic.GlobalPosition, s, e)) <= 12.0f * 12.0f)
 						{
@@ -620,30 +712,32 @@ public partial class AttackController : Node2D
 			}
 		}
 
+		double nowSec = Time.GetTicksMsec() * 0.001;
 		float tickInterval = GetEffectiveAttackCooldown();
-		_laserTickAccumulator += dt;
-		if (_laserTickAccumulator < tickInterval) return;
-		_laserTickAccumulator = Mathf.Min(_laserTickAccumulator - tickInterval, tickInterval);
+		if (nowSec < _nextLaserTickTimeSec) return;
+		_nextLaserTickTimeSec = nowSec + tickInterval;
 
 		float splashR = (CurrentWeapon.SplashRadius > 0.0f ? CurrentWeapon.SplashRadius : 28.0f) * (hasPrism ? 1.35f : 1.0f);
 		float rawTickDmg = CurrentWeapon.Damage * _player.WeaponDamageMultiplier;
 
-		var enemies = new List<Enemy>();
+		_laserEnemies.Clear();
 		foreach (Node node in GetTree().GetNodesInGroup("Enemies"))
 		{
 			if (node is Enemy e && GodotObject.IsInstanceValid(e) && e.CurrentHealth > 0)
 			{
-				enemies.Add(e);
+				_laserEnemies.Add(e);
 			}
 		}
 
-		var directHitIds = new HashSet<ulong>();
-		var splashCenters = new List<Vector2>();
+		_laserDirectHitIds.Clear();
+		_laserSplashCenters.Clear();
 
-		foreach (var enemy in enemies)
+		foreach (var enemy in _laserEnemies)
 		{
+			if (!GodotObject.IsInstanceValid(enemy) || enemy.CurrentHealth <= 0) continue;
+
 			float minDistSq = float.MaxValue;
-			foreach (var (s, e) in segments)
+			foreach (var (s, e) in _laserSegments)
 			{
 				Vector2 closest = Geometry2D.GetClosestPointToSegment(enemy.GlobalPosition, s, e);
 				float dSq = enemy.GlobalPosition.DistanceSquaredTo(closest);
@@ -652,33 +746,34 @@ public partial class AttackController : Node2D
 
 			if (minDistSq <= 12.5f * 12.5f)
 			{
+				Vector2 hitPos = enemy.GlobalPosition;
 				if (isServerAuthority)
 				{
 					(float dmg, bool isCrit) = _player.RollDamageCrit(rawTickDmg, false);
 					enemy.TakeDamage(dmg, muzzlePos, CurrentWeapon.KnockbackForce, false, isCrit, _player);
 					enemy.ApplyPlayerHitRelicEffects(_player, dmg, false, isCrit);
 				}
-				directHitIds.Add(enemy.GetInstanceId());
-				splashCenters.Add(enemy.GlobalPosition);
+				_laserDirectHitIds.Add(enemy.GetInstanceId());
+				_laserSplashCenters.Add(hitPos);
 			}
 		}
 
-		if (endHitWall || wallBouncePoints.Count > 0)
+		if (endHitWall || _laserBouncePoints.Count > 0)
 		{
-			splashCenters.Add(points[points.Count - 1]);
+			_laserSplashCenters.Add(_laserPoints[_laserPoints.Count - 1]);
 		}
 
-		var splashHitIds = new HashSet<ulong>();
+		_laserSplashHitIds.Clear();
 		float splashRadiusSq = splashR * splashR;
 		float splashRaw = rawTickDmg * 0.55f;
 
-		foreach (Vector2 center in splashCenters)
+		foreach (Vector2 center in _laserSplashCenters)
 		{
-			foreach (var enemy in enemies)
+			foreach (var enemy in _laserEnemies)
 			{
 				if (!GodotObject.IsInstanceValid(enemy) || enemy.CurrentHealth <= 0) continue;
 				ulong id = enemy.GetInstanceId();
-				if (directHitIds.Contains(id) || splashHitIds.Contains(id)) continue;
+				if (_laserDirectHitIds.Contains(id) || _laserSplashHitIds.Contains(id)) continue;
 				if (enemy.GlobalPosition.DistanceSquaredTo(center) <= splashRadiusSq)
 				{
 					if (isServerAuthority)
@@ -687,7 +782,7 @@ public partial class AttackController : Node2D
 						enemy.TakeDamage(sDmg, center, CurrentWeapon.KnockbackForce * 0.5f, false, sCrit, _player);
 						enemy.ApplyPlayerHitRelicEffects(_player, sDmg, false, sCrit);
 					}
-					splashHitIds.Add(id);
+					_laserSplashHitIds.Add(id);
 				}
 			}
 		}
@@ -695,13 +790,13 @@ public partial class AttackController : Node2D
 		Node vfxHost = GetTree()?.CurrentScene ?? GetTree()?.Root;
 		if (vfxHost != null)
 		{
-			int ringBudget = Math.Min(3, splashCenters.Count);
+			int ringBudget = Math.Min(3, _laserSplashCenters.Count);
 			float shockwaveRadius = splashR * 0.5f;
 			Color shockwaveColor = new Color(beamColor.R, beamColor.G, beamColor.B, 0.24f);
 			for (int i = 0; i < ringBudget; i++)
 			{
 				vfxHost.AddChild(new ExpandingRingVfx(
-					splashCenters[i],
+					_laserSplashCenters[i],
 					shockwaveRadius,
 					shockwaveColor,
 					0.10f,
@@ -709,7 +804,7 @@ public partial class AttackController : Node2D
 					fillAlphaScale: 0.04f,
 					startRadius: 2.0f));
 			}
-			foreach (var (bp, bNorm) in wallBouncePoints)
+			foreach (var (bp, bNorm) in _laserBouncePoints)
 			{
 				DungeonVisuals.SpawnImpactSparks(vfxHost, bp, bNorm, beamColor, 3, 28.0f, 55.0f, 0.7f);
 			}
@@ -718,26 +813,26 @@ public partial class AttackController : Node2D
 
 	private void UpdateWeaponOrientation(Vector2 targetPos)
 	{
-		Vector2 ownerPos = _ownerNode != null ? _ownerNode.GlobalPosition : GlobalPosition;
+		Vector2 ownerPos = (_ownerNode != null && GodotObject.IsInstanceValid(_ownerNode)) ? _ownerNode.GlobalPosition : GlobalPosition;
 		float angleToOwner = (targetPos - ownerPos).Angle();
 		float angle = (targetPos - GlobalPosition).Angle();
 
 		Rotation = angle;
 
-		if (_visualContainer != null)
+		if (GodotObject.IsInstanceValid(_visualContainer))
 		{
-			if (_rangedVisual != null)
+			if (GodotObject.IsInstanceValid(_rangedVisual))
 			{
 				_rangedVisual.UpdateOrientation(targetPos, IsAttacking);
 				return;
 			}
-			if (_meleeVisual != null)
+			if (GodotObject.IsInstanceValid(_meleeVisual))
 			{
 				_meleeVisual.UpdateOrientation(targetPos, IsAttacking);
 				return;
 			}
 
-			var ownerSprite = _ownerNode?.GetNodeOrNull<AnimatedSprite2D>("AnimatedSprite2D");
+			AnimatedSprite2D ownerSprite = GodotObject.IsInstanceValid(_ownerSprite) ? _ownerSprite : null;
 			bool currentFlip = ownerSprite?.FlipH ?? false;
 			bool isLeft = currentFlip;
 
@@ -754,20 +849,38 @@ public partial class AttackController : Node2D
 			scale.Y = isLeft ? -Mathf.Abs(scale.Y) : Mathf.Abs(scale.Y);
 			_visualContainer.Scale = scale;
 
-			if (ownerSprite != null) ownerSprite.FlipH = isLeft;
+			bool isRemoteCoopEnemy = !_isPlayerOwned && IsCoopSession && NetworkManager.Instance != null && !NetworkManager.Instance.IsServerAuthority;
+			if (ownerSprite != null && !isRemoteCoopEnemy)
+			{
+				ownerSprite.FlipH = isLeft;
+			}
 		}
 	}
 
-	private void HideSlashes(Node parent)
+	private void CollectSlashSprites(Node parent)
 	{
 		if (parent == null) return;
 		foreach (Node child in parent.GetChildren())
 		{
 			if (child is Sprite2D s && s.Name.ToString().Contains("Slash"))
 			{
-				s.Visible = false;
+				_cachedSlashSprites.Add(s);
 			}
-			HideSlashes(child);
+			CollectSlashSprites(child);
+		}
+	}
+
+	private void HideCachedSlashes()
+	{
+		for (int i = _cachedSlashSprites.Count - 1; i >= 0; i--)
+		{
+			Sprite2D s = _cachedSlashSprites[i];
+			if (!GodotObject.IsInstanceValid(s))
+			{
+				_cachedSlashSprites.RemoveAt(i);
+				continue;
+			}
+			if (s.Visible) s.Visible = false;
 		}
 	}
 
@@ -812,21 +925,21 @@ public partial class AttackController : Node2D
 			? ComputeShotDirections(spawnPos, targetPosition)
 			: Array.Empty<Vector2>();
 
-		ExecuteAttackVisualsAndProjectiles(targetPosition, shotDirections, applyRecoil: true);
+		ExecuteAttackVisualsAndProjectiles(targetPosition, spawnPos, shotDirections, applyRecoil: true);
 
 		if (IsCoopSession)
 		{
-			Rpc(nameof(RpcPerformRemoteAttack), targetPosition, shotDirections);
+			Rpc(nameof(RpcPerformRemoteAttack), targetPosition, spawnPos, shotDirections);
 		}
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RpcPerformRemoteAttack(Vector2 targetPosition, Vector2[] shotDirections)
+	private void RpcPerformRemoteAttack(Vector2 targetPosition, Vector2 spawnPos, Vector2[] shotDirections)
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (_isPlayerOwned)
 		{
-			if (_player == null || sender != _player.PeerId) return;
+			if (_player == null || sender != _player.PeerId || _player.IsDead) return;
 		}
 		else
 		{
@@ -834,10 +947,26 @@ public partial class AttackController : Node2D
 		}
 
 		if (CurrentWeapon == null || CurrentWeapon.IsContinuousLaser) return;
-		ExecuteAttackVisualsAndProjectiles(targetPosition, shotDirections, applyRecoil: false);
+
+		Vector2 fallbackMuzzle = GetMuzzleGlobalPosition();
+		Vector2 clampedSpawnPos = fallbackMuzzle;
+		if (spawnPos.IsFinite())
+		{
+			Vector2 offset = spawnPos - fallbackMuzzle;
+			if (offset.LengthSquared() <= 48.0f * 48.0f)
+			{
+				clampedSpawnPos = spawnPos;
+			}
+			else
+			{
+				clampedSpawnPos = fallbackMuzzle + offset.Normalized() * 48.0f;
+			}
+		}
+
+		ExecuteAttackVisualsAndProjectiles(targetPosition, clampedSpawnPos, shotDirections, applyRecoil: false);
 	}
 
-	private void ExecuteAttackVisualsAndProjectiles(Vector2 targetPosition, Vector2[] shotDirections, bool applyRecoil)
+	private void ExecuteAttackVisualsAndProjectiles(Vector2 targetPosition, Vector2 spawnPos, Vector2[] shotDirections, bool applyRecoil)
 	{
 		if (CurrentWeapon == null) return;
 
@@ -849,9 +978,10 @@ public partial class AttackController : Node2D
 			PlaySound(CurrentWeapon.AttackSound);
 		}
 
+		string weaponNameSafe = CurrentWeapon.WeaponName ?? "";
 		if (CurrentWeapon.IsRanged)
 		{
-			Shoot(targetPosition, shotDirections);
+			Shoot(targetPosition, spawnPos, shotDirections);
 			if (_isPlayerOwned && UsesAmmo && _currentAmmo > 0)
 			{
 				_currentAmmo--;
@@ -859,9 +989,9 @@ public partial class AttackController : Node2D
 		}
 		else if (_isPlayerOwned)
 		{
-			Node vfxHost = GetTree().CurrentScene ?? GetTree().Root;
+			Node vfxHost = GetTree()?.CurrentScene ?? GetTree()?.Root;
 			Vector2 swingDir = (targetPosition - GlobalPosition).Normalized();
-			Color glintColor = CurrentWeapon.WeaponName.Contains("Katana", StringComparison.OrdinalIgnoreCase)
+			Color glintColor = weaponNameSafe.Contains("Katana", StringComparison.OrdinalIgnoreCase)
 				? new Color(0.55f, 0.92f, 1.0f)
 				: new Color(0.95f, 0.95f, 1.0f);
 			DungeonVisuals.SpawnImpactSparks(
@@ -881,38 +1011,50 @@ public partial class AttackController : Node2D
 			_player.ApplyRecoil(dir, CurrentWeapon.Recoil);
 		}
 
-		if (_visualContainer != null)
+		if (GodotObject.IsInstanceValid(_cachedSleeveParticles))
 		{
-			var sleeveParticles = _visualContainer.GetNodeOrNull<CpuParticles2D>("CPUParticles2DSleeve") ??
-								  _visualContainer.GetNodeOrNull<CpuParticles2D>("CPUParticles2D");
-			if (sleeveParticles != null)
-			{
-				sleeveParticles.Restart();
-				sleeveParticles.Emitting = true;
-			}
+			_cachedSleeveParticles.Restart();
+			_cachedSleeveParticles.Emitting = true;
 		}
 
+		float effectiveCooldown = GetEffectiveAttackCooldown();
 		float animSpeed = (_isPlayerOwned && _player != null && GodotObject.IsInstanceValid(_player))
 			? Mathf.Max(1.0f, _player.GetMadnessAttackRateMultiplier())
 			: 1.0f;
 
-		if (_animPlayer != null)
+		if (GodotObject.IsInstanceValid(_animPlayer))
 		{
 			_animPlayer.Stop();
-			_animPlayer.SpeedScale = animSpeed;
 			string animToPlay = "";
 			var animList = _animPlayer.GetAnimationList();
 			foreach (var anim in animList)
 			{
-				if (anim != "RESET")
+				if (anim != "RESET" && !string.Equals(anim, "reload", StringComparison.OrdinalIgnoreCase))
 				{
 					animToPlay = anim;
 					break;
 				}
 			}
-			if (!string.IsNullOrEmpty(animToPlay)) _animPlayer.Play(animToPlay);
+			if (!string.IsNullOrEmpty(animToPlay))
+			{
+				Animation animRes = _animPlayer.GetAnimation(animToPlay);
+				if (animRes != null && animRes.Length > 0.01f && effectiveCooldown > 0.01f)
+				{
+					float requiredSpeed = animRes.Length / effectiveCooldown;
+					if (requiredSpeed > animSpeed)
+					{
+						animSpeed = requiredSpeed;
+					}
+				}
+				_animPlayer.SpeedScale = animSpeed;
+				_animPlayer.Play(animToPlay);
+			}
+			else
+			{
+				_animPlayer.SpeedScale = animSpeed;
+			}
 		}
-		else if (_animSpriteNode != null)
+		else if (GodotObject.IsInstanceValid(_animSpriteNode) && _animSpriteNode.SpriteFrames != null)
 		{
 			_animSpriteNode.Stop();
 			_animSpriteNode.Frame = 0;
@@ -923,11 +1065,14 @@ public partial class AttackController : Node2D
 				var names = _animSpriteNode.SpriteFrames.GetAnimationNames();
 				if (names.Length > 0) animToPlay = names[0];
 			}
-			_animSpriteNode.Play(animToPlay);
+			if (_animSpriteNode.SpriteFrames.HasAnimation(animToPlay))
+			{
+				_animSpriteNode.Play(animToPlay);
+			}
 		}
 
 		_canAttack = false;
-		_timer.Start(GetEffectiveAttackCooldown());
+		_timer.Start(effectiveCooldown);
 	}
 
 	public void StartReload()
@@ -936,29 +1081,38 @@ public partial class AttackController : Node2D
 
 		_isReloading = true;
 		_reloadElapsed = 0.0f;
+		int token = ++_reloadToken;
 
 		if (CurrentWeapon.ReloadSound != null)
 		{
 			PlaySound(CurrentWeapon.ReloadSound);
 		}
 
-		if (_animSpriteNode != null && _animSpriteNode.SpriteFrames.HasAnimation("reload"))
+		if (GodotObject.IsInstanceValid(_animSpriteNode) && _animSpriteNode.SpriteFrames != null && _animSpriteNode.SpriteFrames.HasAnimation("reload"))
 		{
 			_animSpriteNode.Play("reload");
 		}
-		else if (_animPlayer != null && _animPlayer.HasAnimation("reload"))
+		else if (GodotObject.IsInstanceValid(_animPlayer) && _animPlayer.HasAnimation("reload"))
 		{
 			_animPlayer.Play("reload");
 		}
 
-		var reloadTimer = GetTree().CreateTimer(CurrentWeapon.ReloadTime, processAlways: false);
+		var tree = GetTree();
+		if (tree == null) return;
+		var reloadTimer = tree.CreateTimer(Mathf.Max(0.05f, CurrentWeapon.ReloadTime), processAlways: false);
 		reloadTimer.Timeout += () =>
 		{
-			if (!GodotObject.IsInstanceValid(this) || !_isReloading) return;
+			if (!GodotObject.IsInstanceValid(this) || !_isReloading || token != _reloadToken || CurrentWeapon == null) return;
+			if (_player != null && GodotObject.IsInstanceValid(_player) && _player.IsDead)
+			{
+				_isReloading = false;
+				_reloadElapsed = 0.0f;
+				return;
+			}
 			_currentAmmo = CurrentWeapon.MaxAmmo;
 			_isReloading = false;
 			_reloadElapsed = 0.0f;
-			if (_animSpriteNode != null && _animSpriteNode.SpriteFrames.HasAnimation("idle"))
+			if (GodotObject.IsInstanceValid(_animSpriteNode) && _animSpriteNode.SpriteFrames != null && _animSpriteNode.SpriteFrames.HasAnimation("idle"))
 			{
 				_animSpriteNode.Play("idle");
 			}
@@ -967,13 +1121,11 @@ public partial class AttackController : Node2D
 
 	private Vector2 GetMuzzleGlobalPosition()
 	{
-		Marker2D muzzle = null;
-		if (_visualContainer != null)
+		if (GodotObject.IsInstanceValid(_cachedMuzzle))
 		{
-			muzzle = _visualContainer.GetNodeOrNull<Marker2D>("Muzzle") ??
-					 _visualContainer.GetChildren().Cast<Node>().OfType<Marker2D>().FirstOrDefault();
+			return _cachedMuzzle.GlobalPosition;
 		}
-		return muzzle != null ? muzzle.GlobalPosition : GlobalPosition;
+		return GlobalPosition;
 	}
 
 	private Vector2[] ComputeShotDirections(Vector2 spawnPos, Vector2 targetPos)
@@ -995,27 +1147,28 @@ public partial class AttackController : Node2D
 		return dirs;
 	}
 
-	private void Shoot(Vector2 targetPos, Vector2[] shotDirections = null)
+	private void Shoot(Vector2 targetPos, Vector2 spawnPos, Vector2[] shotDirections = null)
 	{
 		if (CurrentWeapon.BulletPrefab == null) return;
 
-		Vector2 spawnPos = GetMuzzleGlobalPosition();
 		Vector2[] dirs = (shotDirections != null && shotDirections.Length >= CurrentWeapon.BulletCount)
 			? shotDirections
 			: ComputeShotDirections(spawnPos, targetPos);
-		Node vfxHost = GetTree().CurrentScene ?? GetTree().Root;
+		Node bulletHost = GetTree()?.CurrentScene ?? GetParent();
+		if (bulletHost == null) return;
 		Vector2 aimDir = (targetPos - spawnPos).Normalized();
+		string weaponNameSafe = CurrentWeapon.WeaponName ?? "";
 		Color muzzleCol = _isPlayerOwned
-			? (CurrentWeapon.WeaponName.Contains("Staff", StringComparison.OrdinalIgnoreCase)
+			? (weaponNameSafe.Contains("Staff", StringComparison.OrdinalIgnoreCase)
 				? new Color(0.42f, 0.88f, 1.0f)
 				: new Color(1.0f, 0.82f, 0.36f))
 			: new Color(1.0f, 0.44f, 0.24f);
 		float flashRadius = CurrentWeapon.BulletCount > 1 ? 4.4f : 2.9f;
-		DungeonVisuals.SpawnMuzzleFlash(vfxHost, spawnPos, muzzleCol, flashRadius);
+		DungeonVisuals.SpawnMuzzleFlash(bulletHost, spawnPos, muzzleCol, flashRadius);
 		if (_isPlayerOwned)
 		{
 			DungeonVisuals.SpawnImpactSparks(
-				vfxHost,
+				bulletHost,
 				spawnPos,
 				aimDir,
 				muzzleCol,
@@ -1031,12 +1184,12 @@ public partial class AttackController : Node2D
 
 			if (bulletNode is Projectile bullet)
 			{
-				bullet.Position = spawnPos;
+				bullet.GlobalPosition = spawnPos;
 
 				float bulletDamage = CurrentWeapon.Damage;
 				if (_ownerNode is Enemy enemy)
 				{
-					bulletDamage *= enemy.DamageMultiplier;
+					bulletDamage = enemy.GetEffectiveAttackDamage(CurrentWeapon);
 				}
 				else if (_isPlayerOwned && _player != null)
 				{
@@ -1046,7 +1199,7 @@ public partial class AttackController : Node2D
 
 				bullet.IsPlayerOwned = _isPlayerOwned;
 				bullet.IsPiercing = CurrentWeapon.IsPiercing;
-				bullet.IsBladeProjectile = _isPlayerOwned && GameLogic.IsBladeWeaponName(CurrentWeapon.WeaponName);
+				bullet.IsBladeProjectile = _isPlayerOwned && GameLogic.IsBladeWeaponName(weaponNameSafe);
 				bullet.OwnerPlayer = _player;
 				bullet.SourceEnemy = _ownerNode as Enemy;
 				bullet.Speed = CurrentWeapon.BulletSpeed;
@@ -1079,10 +1232,10 @@ public partial class AttackController : Node2D
 			}
 			else if (bulletNode is Node2D node2D)
 			{
-				node2D.Position = spawnPos;
+				node2D.GlobalPosition = spawnPos;
 			}
 
-			GetTree().Root.AddChild(bulletNode);
+			bulletHost.AddChild(bulletNode);
 		}
 	}
 

@@ -56,6 +56,34 @@ public partial class Enemy : CharacterBody2D
 	private Vector2 _remoteTargetPos = Vector2.Zero;
 	private string _remoteAnim = "Idle";
 	private bool _remoteFlipH = false;
+	private double _lastReliableHpTimeSec = 0.0;
+	private int _flashToken = 0;
+	private int _stopToken = 0;
+	private Vector2 _knockbackVelocity = Vector2.Zero;
+	private float _retargetTimer = 0.0f;
+	private Node2D _activeTelegraph;
+
+	// Shared per-physics-frame cached enemy list to avoid O(N) Godot group marshalling per enemy
+	private static ulong s_cachedEnemiesFrame = ulong.MaxValue;
+	private static readonly List<Enemy> s_cachedAliveEnemies = new List<Enemy>(64);
+	private static readonly Godot.Collections.Array<Rid> s_losExcludeRids = new Godot.Collections.Array<Rid>();
+
+	private static List<Enemy> GetCachedAliveEnemies(SceneTree tree)
+	{
+		ulong frame = Engine.GetPhysicsFrames();
+		if (s_cachedEnemiesFrame == frame) return s_cachedAliveEnemies;
+		s_cachedEnemiesFrame = frame;
+		s_cachedAliveEnemies.Clear();
+		if (tree == null) return s_cachedAliveEnemies;
+		foreach (Node node in tree.GetNodesInGroup("Enemies"))
+		{
+			if (node is Enemy e && GodotObject.IsInstanceValid(e) && !e._hasDied && e.CurrentHealth > 0)
+			{
+				s_cachedAliveEnemies.Add(e);
+			}
+		}
+		return s_cachedAliveEnemies;
+	}
 
 	protected bool _isStopping = false;
 	protected bool _isPreparingAttack = false;
@@ -77,7 +105,19 @@ public partial class Enemy : CharacterBody2D
 	public float FloorSpeedMultiplier { get; protected set; } = 1.0f;
 	public float FloorAttackSpeedMultiplier { get; protected set; } = 1.0f;
 
+	/// <summary>
+	/// Returns the authoritative attack damage for this enemy (Config.Damage * DamageMultiplier),
+	/// falling back to weapon damage only when Config.Damage is unset or non-positive.
+	/// </summary>
+	public float GetEffectiveAttackDamage(WeaponData fallbackWeapon = null)
+	{
+		float configDmg = (Config != null && GodotObject.IsInstanceValid(Config)) ? Config.Damage : 0.0f;
+		float weaponDmg = fallbackWeapon != null ? fallbackWeapon.Damage : 0.0f;
+		return GameLogic.ResolveEnemyAttackDamage(configDmg, weaponDmg, DamageMultiplier);
+	}
+
 	protected virtual Color WarningLabelColor => new Color(1.0f, 0.15f, 0.15f);
+	protected virtual int FallbackFloorIndex => 1;
 
 	protected virtual string IdleAnimationName
 	{
@@ -174,7 +214,7 @@ public partial class Enemy : CharacterBody2D
 		}
 
 		var level = GetTree().GetFirstNodeInGroup("Level") as Level;
-		int levelIndex = level != null ? level.CurrentLevelIndex : 1;
+		int levelIndex = level != null ? level.CurrentLevelIndex : FallbackFloorIndex;
 
 		// Каждые 5 этажей мобы становятся чуть сильнее (ХП, урон, скорость бега и скорость атак)
 		float healthMultiplier = GameLogic.CalculateEnemyFloorHealthMultiplier(levelIndex);
@@ -208,7 +248,6 @@ public partial class Enemy : CharacterBody2D
 				_attackController.Name = "EnemyWeaponController";
 				_attackController.CurrentWeapon = AttackConfig;
 				AddChild(_attackController);
-				_attackController.ApplyWeaponSettings();
 			}
 		}
 
@@ -231,7 +270,7 @@ public partial class Enemy : CharacterBody2D
 
 	public void PromoteToBoss(int levelIndex)
 	{
-		if (IsBoss) return;
+		if (IsBoss || IsQueuedForDeletion() || Config == null) return;
 		IsBoss = true;
 		AddToGroup("Boss");
 
@@ -272,7 +311,7 @@ public partial class Enemy : CharacterBody2D
 
 	public void PromoteToElite(EliteModifier mod, int levelIndex)
 	{
-		if (IsBoss || mod == EliteModifier.None || IsElite) return;
+		if (IsBoss || mod == EliteModifier.None || IsElite || IsQueuedForDeletion() || Config == null) return;
 		ActiveEliteModifier = mod;
 		AddToGroup("Elites");
 
@@ -325,10 +364,13 @@ public partial class Enemy : CharacterBody2D
 	public void ApplyStatusEffect(StatusEffectType type, float duration, float strength = 1.0f)
 	{
 		if (!IsServerAuthority || CurrentHealth <= 0 || _hasDied || _statusManager == null) return;
+		float resist = Config != null ? Mathf.Clamp(Config.EffectResistance, 0.0f, 0.95f) : 0.0f;
+		duration *= (1.0f - resist);
 		if (IsBoss && type == StatusEffectType.Stun)
 		{
 			duration *= 0.45f; // Bosses resist full stun duration while still reacting briefly
 		}
+		if (duration <= 0.01f) return;
 		_statusManager.ApplyEffect(type, duration, strength);
 	}
 
@@ -406,7 +448,11 @@ public partial class Enemy : CharacterBody2D
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (sender != 0 && sender != 1) return;
-		if (!IsServerAuthority) CurrentHealth = newHealth;
+		if (!IsServerAuthority)
+		{
+			CurrentHealth = newHealth;
+			_lastReliableHpTimeSec = Time.GetTicksMsec() * 0.001;
+		}
 		PlayElementalTickVfx(dmg, numberColor);
 	}
 
@@ -427,7 +473,7 @@ public partial class Enemy : CharacterBody2D
 		}
 	}
 
-	private void ProcessStatusDotsAndAuras(float dt)
+	protected void ProcessStatusDotsAndAuras(float dt)
 	{
 		if (!IsServerAuthority || _statusManager == null || CurrentHealth <= 0 || _hasDied) return;
 
@@ -494,6 +540,40 @@ public partial class Enemy : CharacterBody2D
 		AddChild(_warningLabel);
 	}
 
+	protected bool HasLineOfSightToPlayer()
+	{
+		if (_player == null || !GodotObject.IsInstanceValid(_player)) return false;
+		var spaceState = GetWorld2D()?.DirectSpaceState;
+		if (spaceState == null) return true;
+
+		var query = PhysicsRayQueryParameters2D.Create(GlobalPosition, _player.GlobalPosition);
+		query.CollisionMask = 1;
+		query.HitFromInside = false;
+
+		s_losExcludeRids.Clear();
+		s_losExcludeRids.Add(GetRid());
+		s_losExcludeRids.Add(_player.GetRid());
+		var aliveEnemies = GetCachedAliveEnemies(GetTree());
+		for (int i = 0; i < aliveEnemies.Count; i++)
+		{
+			Enemy other = aliveEnemies[i];
+			if (other != this && GodotObject.IsInstanceValid(other))
+			{
+				s_losExcludeRids.Add(other.GetRid());
+			}
+		}
+		query.Exclude = s_losExcludeRids;
+
+		var result = spaceState.IntersectRay(query);
+		if (result == null || result.Count == 0) return true;
+		if (result.TryGetValue("collider", out Variant colVar))
+		{
+			GodotObject colObj = colVar.AsGodotObject();
+			if (colObj is Enemy || colObj is Player) return true;
+		}
+		return false;
+	}
+
 	protected Vector2 UpdateNavigationDirection(double delta, float waypointReachDist = 12.0f)
 	{
 		if (_player == null || !GodotObject.IsInstanceValid(_player)) return Vector2.Zero;
@@ -538,8 +618,8 @@ public partial class Enemy : CharacterBody2D
 
 		Vector2 baseDir = (targetPos - GlobalPosition).Normalized();
 
-		// Добавляем боковое смещение для обхода игрока с назначенного фланга на средней дистанции
-		if (distToPlayer > 38.0f && distToPlayer < 140.0f)
+		// Добавляем боковое смещение для обхода игрока с назначенного фланга только при прямой видимости (иначе затягивает в стены)
+		if (distToPlayer > 38.0f && distToPlayer < 140.0f && HasLineOfSightToPlayer())
 		{
 			Vector2 desiredPosAroundPlayer = _player.GlobalPosition + new Vector2(Mathf.Cos(_flankAngle), Mathf.Sin(_flankAngle)) * 45.0f;
 			Vector2 toFlankSlot = (desiredPosAroundPlayer - GlobalPosition).Normalized();
@@ -550,10 +630,10 @@ public partial class Enemy : CharacterBody2D
 		return baseDir;
 	}
 
-	protected Vector2 GetStrafeDirectionAroundPlayer()
+	protected Vector2 GetStrafeDirectionAroundPlayer(float desiredRadius = 110.0f)
 	{
 		if (_player == null || !GodotObject.IsInstanceValid(_player)) return Vector2.Zero;
-		Vector2 desiredRingPos = _player.GlobalPosition + new Vector2(Mathf.Cos(_flankAngle), Mathf.Sin(_flankAngle)) * 110.0f;
+		Vector2 desiredRingPos = _player.GlobalPosition + new Vector2(Mathf.Cos(_flankAngle), Mathf.Sin(_flankAngle)) * desiredRadius;
 		if (GlobalPosition.DistanceTo(desiredRingPos) > 24.0f)
 		{
 			return (desiredRingPos - GlobalPosition).Normalized();
@@ -565,16 +645,17 @@ public partial class Enemy : CharacterBody2D
 	protected Vector2 ComputeEnemySeparation(float separationRadius = 27.0f)
 	{
 		Vector2 separation = Vector2.Zero;
-		var enemies = GetTree().GetNodesInGroup("Enemies");
+		var enemies = GetCachedAliveEnemies(GetTree());
 		int neighborsCount = 0;
 
 		Vector2 toPlayer = (_player != null && GodotObject.IsInstanceValid(_player))
 			? (_player.GlobalPosition - GlobalPosition).Normalized()
 			: Vector2.Zero;
 
-		foreach (Node node in enemies)
+		for (int i = 0; i < enemies.Count; i++)
 		{
-			if (node is CharacterBody2D otherEnemy && otherEnemy != this && GodotObject.IsInstanceValid(otherEnemy))
+			Enemy otherEnemy = enemies[i];
+			if (otherEnemy != this && GodotObject.IsInstanceValid(otherEnemy))
 			{
 				float d = GlobalPosition.DistanceTo(otherEnemy.GlobalPosition);
 				if (d < separationRadius && d > 0.1f)
@@ -630,6 +711,17 @@ public partial class Enemy : CharacterBody2D
 			return;
 		}
 		TickEnemyAI(delta);
+
+		if (CurrentHealth > 0 && !_hasDied && _knockbackVelocity.LengthSquared() > 1.0f)
+		{
+			Vector2 savedVel = Velocity;
+			Velocity = _knockbackVelocity;
+			MoveAndSlide();
+			Velocity = savedVel;
+			float decay = 1.0f - Mathf.Exp(-14.0f * (float)delta);
+			_knockbackVelocity = _knockbackVelocity.Lerp(Vector2.Zero, decay);
+			if (_knockbackVelocity.LengthSquared() <= 1.0f) _knockbackVelocity = Vector2.Zero;
+		}
 	}
 
 	protected virtual void UpdateEnemyClientVisualTick(double delta) { }
@@ -645,7 +737,11 @@ public partial class Enemy : CharacterBody2D
 		{
 			GlobalPosition = pos;
 		}
-		CurrentHealth = hp;
+		double nowSec = Time.GetTicksMsec() * 0.001;
+		if (!(nowSec - _lastReliableHpTimeSec < 0.30 && hp > CurrentHealth))
+		{
+			CurrentHealth = hp;
+		}
 		_remoteAnim = string.IsNullOrEmpty(anim) ? IdleAnimationName : anim;
 		_remoteFlipH = flipH;
 		if (GodotObject.IsInstanceValid(_warningLabel))
@@ -657,7 +753,7 @@ public partial class Enemy : CharacterBody2D
 	private void InterpolateRemoteSnapshot(double delta)
 	{
 		if (!_hasRemoteSnapshot || _hasDied) return;
-		float lerpFactor = Mathf.Clamp((float)delta * 16.0f, 0.0f, 1.0f);
+		float lerpFactor = 1.0f - Mathf.Exp(-16.0f * (float)delta);
 		GlobalPosition = GlobalPosition.Lerp(_remoteTargetPos, lerpFactor);
 		if (_sprite != null)
 		{
@@ -681,10 +777,18 @@ public partial class Enemy : CharacterBody2D
 
 	public bool IsWarningVisible() => GodotObject.IsInstanceValid(_warningLabel) && _warningLabel.Visible;
 
-	protected void RefreshNearestTarget()
+	protected void RefreshNearestTarget(double delta = 0.0)
 	{
 		if (IsCoopSession)
 		{
+			bool currentValid = GodotObject.IsInstanceValid(_player) && !_player.IsDead;
+			if (currentValid && delta > 0.0)
+			{
+				_retargetTimer -= (float)delta;
+				if (_retargetTimer > 0.0f) return;
+			}
+			_retargetTimer = 0.20f;
+
 			Player nearest = NetworkManager.GetNearestAlivePlayer(GetTree(), GlobalPosition);
 			if (nearest != null && GodotObject.IsInstanceValid(nearest))
 			{
@@ -702,9 +806,10 @@ public partial class Enemy : CharacterBody2D
 
 	protected bool StepEnemyActionState(double delta)
 	{
-		RefreshNearestTarget();
+		RefreshNearestTarget(delta);
 		if (_player == null || !GodotObject.IsInstanceValid(_player) || _player.IsDead || Config == null || CurrentHealth <= 0)
 		{
+			if (_isPreparingAttack) CancelAttack();
 			Velocity = Velocity.Lerp(Vector2.Zero, 0.1f);
 			return false;
 		}
@@ -774,7 +879,11 @@ public partial class Enemy : CharacterBody2D
 		}
 		else
 		{
-			direction = GetStrafeDirectionAroundPlayer();
+			float strafeRadius = Mathf.Clamp(
+				(engageDist + retreatDist) * 0.5f,
+				retreatDist + 16.0f,
+				Mathf.Max(retreatDist + 16.0f, baseAttackRange * 0.9f));
+			direction = GetStrafeDirectionAroundPlayer(strafeRadius);
 			currentSpeed = Config.Speed * strafeSpeedFactor * spdMult;
 		}
 
@@ -786,7 +895,8 @@ public partial class Enemy : CharacterBody2D
 
 		if (direction != Vector2.Zero)
 		{
-			direction = ApplyAntiStuck(direction, delta, () => _navigationPath?.Clear());
+			direction = ApplyAntiStuck(direction, delta, out bool clearPath);
+			if (clearPath) _navigationPath?.Clear();
 		}
 
 		Velocity = Velocity.Lerp(direction * currentSpeed, 0.1f);
@@ -799,7 +909,7 @@ public partial class Enemy : CharacterBody2D
 
 		if (_cancelAttackCooldown <= 0 && _attackController != null && _attackController.CanAttack())
 		{
-			if (dist <= triggerRange)
+			if (dist <= triggerRange && HasLineOfSightToPlayer())
 			{
 				StartAttackPreparation();
 			}
@@ -815,7 +925,6 @@ public partial class Enemy : CharacterBody2D
 		float playerSeparationRadius = 0.0f)
 	{
 		Vector2 direction = UpdateNavigationDirection(delta, waypointReach);
-		direction = ApplyAntiStuck(direction, delta, () => _navigationPath?.Clear());
 
 		Vector2 separation = ComputeEnemySeparation(separationRadius);
 		if (separation != Vector2.Zero)
@@ -832,6 +941,9 @@ public partial class Enemy : CharacterBody2D
 				direction = (direction + pushFromPlayer * 0.35f).Normalized();
 			}
 		}
+
+		direction = ApplyAntiStuck(direction, delta, out bool clearPath);
+		if (clearPath) _navigationPath?.Clear();
 
 		Vector2 targetVelocity = direction * Config.Speed * speedMultiplier * GetEnemySpeedMultiplier();
 		Velocity = Velocity.Lerp(targetVelocity, velocityLerp);
@@ -850,7 +962,7 @@ public partial class Enemy : CharacterBody2D
 	{
 		_isPreparingAttack = true;
 		_preAttackTimer = 0.0f;
-		_periodicCheckTimer = 0.5f;
+		_periodicCheckTimer = Mathf.Min(0.25f, (Config?.PreAttackDelay ?? 0.5f) * 0.5f);
 
 		if (_warningLabel != null) _warningLabel.Visible = true;
 		if (_sprite != null && _player != null && GodotObject.IsInstanceValid(_player))
@@ -873,7 +985,7 @@ public partial class Enemy : CharacterBody2D
 
 		if (_periodicCheckTimer <= 0)
 		{
-			_periodicCheckTimer = 0.5f;
+			_periodicCheckTimer = 0.25f;
 			if (GlobalPosition.DistanceTo(_player.GlobalPosition) > Config.AttackRange + 15.0f)
 			{
 				CancelAttack();
@@ -914,10 +1026,16 @@ public partial class Enemy : CharacterBody2D
 	public void TriggerStop(float duration)
 	{
 		_isStopping = true;
-		var timer = GetTree().CreateTimer(duration, processAlways: false);
+		int token = ++_stopToken;
+		var timer = GetTree()?.CreateTimer(duration, processAlways: false);
+		if (timer == null)
+		{
+			_isStopping = false;
+			return;
+		}
 		timer.Timeout += () =>
 		{
-			if (GodotObject.IsInstanceValid(this))
+			if (GodotObject.IsInstanceValid(this) && token == _stopToken)
 			{
 				_isStopping = false;
 			}
@@ -982,6 +1100,14 @@ public partial class Enemy : CharacterBody2D
 
 	protected Vector2 ApplyAntiStuck(Vector2 desiredDir, double delta, Action clearPath = null)
 	{
+		Vector2 res = ApplyAntiStuck(desiredDir, delta, out bool shouldClearPath);
+		if (shouldClearPath) clearPath?.Invoke();
+		return res;
+	}
+
+	protected Vector2 ApplyAntiStuck(Vector2 desiredDir, double delta, out bool shouldClearPath)
+	{
+		shouldClearPath = false;
 		if (_detourTimer > 0.0f)
 		{
 			_detourTimer -= (float)delta;
@@ -992,7 +1118,7 @@ public partial class Enemy : CharacterBody2D
 		float moved = GlobalPosition.DistanceTo(_antiStuckLastPos);
 		_antiStuckLastPos = GlobalPosition;
 
-		if (wantsToMove && moved < 0.7f * (float)delta)
+		if (wantsToMove && moved < 6.0f * (float)delta)
 		{
 			_antiStuckTimer += (float)delta;
 		}
@@ -1007,7 +1133,7 @@ public partial class Enemy : CharacterBody2D
 			_detourTimer = 0.6f;
 			float side = GD.Randf() < 0.5f ? 1.0f : -1.0f;
 			_detourDirection = desiredDir.Rotated(Mathf.Pi / 2.0f * side);
-			clearPath?.Invoke();
+			shouldClearPath = true;
 			return _detourDirection;
 		}
 
@@ -1059,6 +1185,7 @@ public partial class Enemy : CharacterBody2D
 		if (!IsServerAuthority)
 		{
 			CurrentHealth = newHealth;
+			_lastReliableHpTimeSec = Time.GetTicksMsec() * 0.001;
 		}
 		PlayEnemyHitVfx(amount, knockbackSource, isMelee, isCrit);
 	}
@@ -1102,10 +1229,12 @@ public partial class Enemy : CharacterBody2D
 				0.12f);
 		}
 
-		var timer = GetTree().CreateTimer(0.1f, processAlways: false);
+		int token = ++_flashToken;
+		var timer = GetTree()?.CreateTimer(0.1f, processAlways: false);
+		if (timer == null) return;
 		timer.Timeout += () =>
 		{
-			if (GodotObject.IsInstanceValid(this) && GodotObject.IsInstanceValid(_sprite) && CurrentHealth > 0)
+			if (GodotObject.IsInstanceValid(this) && GodotObject.IsInstanceValid(_sprite) && CurrentHealth > 0 && token == _flashToken)
 			{
 				_sprite.Modulate = new Color(1, 1, 1);
 			}
@@ -1114,9 +1243,13 @@ public partial class Enemy : CharacterBody2D
 
 	protected void ApplyKnockback(Vector2 source, float force)
 	{
-		Vector2 dir = (GlobalPosition - source).Normalized();
-		Velocity = dir * force * 10.0f;
-		MoveAndSlide();
+		Vector2 diff = GlobalPosition - source;
+		if (diff.LengthSquared() < 0.0001f) return;
+		_knockbackVelocity += diff.Normalized() * force * 10.0f;
+		if (_knockbackVelocity.Length() > 420.0f)
+		{
+			_knockbackVelocity = _knockbackVelocity.Normalized() * 420.0f;
+		}
 	}
 
 	protected void SpawnDamageNumber(float amount, bool isCrit = false, Color? overrideColor = null)
@@ -1250,7 +1383,17 @@ public partial class Enemy : CharacterBody2D
 			for (int i = 0; i < Mathf.Min(2, candidates.Count); i++)
 			{
 				Enemy target = candidates[i].enemy;
-				SpawnChainArcVisual(parentNode, deathPos + new Vector2(0, -6), target.GlobalPosition + new Vector2(0, -6), new Color(0.45f, 0.88f, 1.0f));
+				Vector2 fromPos = deathPos + new Vector2(0, -6);
+				Vector2 toPos = target.GlobalPosition + new Vector2(0, -6);
+				Color arcCol = new Color(0.45f, 0.88f, 1.0f);
+				if (IsCoopSession)
+				{
+					Rpc(nameof(RpcSpawnChainArcVfx), fromPos, toPos, arcCol);
+				}
+				else
+				{
+					SpawnChainArcVisual(parentNode, fromPos, toPos, arcCol);
+				}
 				target.TakeDamage(9.0f * killer.WeaponDamageMultiplier, deathPos, 4.0f, false, false, killer);
 			}
 		}
@@ -1259,7 +1402,15 @@ public partial class Enemy : CharacterBody2D
 		{
 			float blastDmg = Mathf.Clamp(MaxHealthScaled * 0.35f, 7.0f, 22.0f) * killer.WeaponDamageMultiplier;
 			float blastRadius = 38.0f;
-			SpawnBlastRingVisual(parentNode, deathPos, blastRadius, new Color(1.0f, 0.36f, 0.22f, 0.85f));
+			Color ringCol = new Color(1.0f, 0.36f, 0.22f, 0.85f);
+			if (IsCoopSession)
+			{
+				Rpc(nameof(RpcSpawnBlastRingVfx), deathPos, blastRadius, ringCol);
+			}
+			else
+			{
+				SpawnBlastRingVisual(parentNode, deathPos, blastRadius, ringCol);
+			}
 			foreach (Node node in GetTree().GetNodesInGroup("Enemies"))
 			{
 				if (node is Enemy other && other != this && GodotObject.IsInstanceValid(other) && other.CurrentHealth > 0 && !other._hasDied)
@@ -1271,6 +1422,24 @@ public partial class Enemy : CharacterBody2D
 				}
 			}
 		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSpawnChainArcVfx(Vector2 from, Vector2 to, Color col)
+	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
+		Node host = GetTree()?.CurrentScene ?? GetParent();
+		if (host != null) SpawnChainArcVisual(host, from, to, col);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSpawnBlastRingVfx(Vector2 pos, float radius, Color col)
+	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
+		Node host = GetTree()?.CurrentScene ?? GetParent();
+		if (host != null) SpawnBlastRingVisual(host, pos, radius, col);
 	}
 
 	private void SpawnVolatileDeathBlast(Vector2 deathPos, Node parentNode)
@@ -1304,6 +1473,35 @@ public partial class Enemy : CharacterBody2D
 		host.AddChild(ring);
 	}
 
+	protected void CancelActiveTelegraph()
+	{
+		if (GodotObject.IsInstanceValid(_activeTelegraph))
+		{
+			_activeTelegraph.QueueFree();
+		}
+		_activeTelegraph = null;
+	}
+
+	protected void BroadcastCancelActiveTelegraph()
+	{
+		if (IsCoopSession)
+		{
+			Rpc(nameof(RpcCancelActiveTelegraph));
+		}
+		else
+		{
+			CancelActiveTelegraph();
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcCancelActiveTelegraph()
+	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
+		CancelActiveTelegraph();
+	}
+
 	protected void BroadcastBossTelegraphLine(Vector2 origin, Vector2 dir, float length, float width, float duration, Color color)
 	{
 		if (IsCoopSession)
@@ -1321,8 +1519,37 @@ public partial class Enemy : CharacterBody2D
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (IsCoopSession && sender != 0 && sender != 1) return;
+		CancelActiveTelegraph();
 		Node host = GetTree()?.CurrentScene ?? GetParent();
-		host?.AddChild(new TelegraphLineNode(origin, dir, length, width, duration, color));
+		if (host == null) return;
+		var node = new TelegraphLineNode(origin, dir, length, width, duration, color);
+		host.AddChild(node);
+		_activeTelegraph = node;
+	}
+
+	protected void BroadcastBossTelegraphCone(Vector2 origin, Vector2 dir, float length, float halfAngleRad, float duration, Color color)
+	{
+		if (IsCoopSession)
+		{
+			Rpc(nameof(RpcSpawnTelegraphCone), origin, dir, length, halfAngleRad, duration, color);
+		}
+		else
+		{
+			RpcSpawnTelegraphCone(origin, dir, length, halfAngleRad, duration, color);
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSpawnTelegraphCone(Vector2 origin, Vector2 dir, float length, float halfAngleRad, float duration, Color color)
+	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
+		CancelActiveTelegraph();
+		Node host = GetTree()?.CurrentScene ?? GetParent();
+		if (host == null) return;
+		var node = new TelegraphConeNode(origin, dir, length, halfAngleRad, duration, color);
+		host.AddChild(node);
+		_activeTelegraph = node;
 	}
 
 	protected void BroadcastBossTelegraphCircle(Vector2 center, float radius, float duration, Color color)
@@ -1342,8 +1569,12 @@ public partial class Enemy : CharacterBody2D
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (IsCoopSession && sender != 0 && sender != 1) return;
+		CancelActiveTelegraph();
 		Node host = GetTree()?.CurrentScene ?? GetParent();
-		host?.AddChild(new TelegraphCircleNode(center, radius, duration, color));
+		if (host == null) return;
+		var node = new TelegraphCircleNode(center, radius, duration, color);
+		host.AddChild(node);
+		_activeTelegraph = node;
 	}
 
 	protected void BroadcastBossSlamVfx(Vector2 center, float radius, Color ringColor, float duration)
@@ -1404,6 +1635,31 @@ public partial class Enemy : CharacterBody2D
 				orb.IsPlayerOwned = false;
 				orb.SourceEnemy = this;
 				orb.GlowColor = glowColor;
+
+				// Tint child particles/sprites so fiery boss orbs don't emit green cultist particles
+				foreach (Node child in orb.GetChildren())
+				{
+					if (child is CpuParticles2D particles)
+					{
+						particles.Color = glowColor;
+						if (particles.ColorRamp != null)
+						{
+							var grad = new Gradient();
+							grad.Colors = new Color[]
+							{
+								glowColor.Lightened(0.25f),
+								new Color(glowColor.R, glowColor.G, glowColor.B, 0.0f)
+							};
+							grad.Offsets = new float[] { 0.0f, 1.0f };
+							particles.ColorRamp = grad;
+						}
+					}
+					else if (child is Sprite2D orbSprite)
+					{
+						orbSprite.Modulate = glowColor.Lightened(0.18f);
+					}
+				}
+
 				var area = orb.GetNodeOrNull<Area2D>("Area2D");
 				if (area != null && !area.IsInGroup("EnemyWeapon")) area.AddToGroup("EnemyWeapon");
 				host.AddChild(orb);
@@ -1413,13 +1669,20 @@ public partial class Enemy : CharacterBody2D
 
 	private void DelayedDrop(Vector2 pos, Node parentNode, bool isMana, float delay)
 	{
-		var timer = GetTree().CreateTimer(delay, processAlways: false);
+		var level = parentNode as Level ?? GetTree()?.GetFirstNodeInGroup("Level") as Level;
+		int floorGenId = level != null ? level.FloorGenerationId : 0;
+		var timer = GetTree()?.CreateTimer(delay, processAlways: false);
+		if (timer == null) return;
 		timer.Timeout += () =>
 		{
-			if (parentNode == null || !GodotObject.IsInstanceValid(parentNode)) return;
+			if (parentNode == null || !GodotObject.IsInstanceValid(parentNode) || parentNode.IsQueuedForDeletion()) return;
+			var lvl = level != null && GodotObject.IsInstanceValid(level)
+				? level
+				: (parentNode as Level ?? parentNode.GetTree()?.GetFirstNodeInGroup("Level") as Level);
+			if (lvl != null && floorGenId > 0 && lvl.FloorGenerationId != floorGenId) return;
+
 			if (NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession)
 			{
-				var lvl = parentNode as Level ?? parentNode.GetTree()?.GetFirstNodeInGroup("Level") as Level;
 				lvl?.ServerSpawnPickupDrop(pos, isMana);
 				return;
 			}
@@ -1428,8 +1691,11 @@ public partial class Enemy : CharacterBody2D
 			if (prefab != null)
 			{
 				var drop = prefab.Instantiate() as Node2D;
-				drop.GlobalPosition = pos;
-				parentNode.AddChild(drop);
+				if (drop != null)
+				{
+					drop.GlobalPosition = lvl != null ? lvl.FindNearestFreeSpot(pos) : pos;
+					parentNode.AddChild(drop);
+				}
 			}
 		};
 	}
@@ -1441,6 +1707,8 @@ public partial class Enemy : CharacterBody2D
 		const float fadeTime = 0.5f;
 		float total = flashTime + popTime + fadeTime;
 
+		CancelActiveTelegraph();
+		_attackController?.Deactivate();
 		CollisionLayer = 0;
 		CollisionMask = 0;
 		var hitBox = GetNodeOrNull<Area2D>("Area2DHitBox");

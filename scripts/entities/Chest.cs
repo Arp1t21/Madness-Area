@@ -10,7 +10,6 @@ public partial class Chest : StaticBody2D, IInteractable
 	private Sprite2D _sprite;
 	private Area2D _interactArea;
 	private Label _promptLabel;
-	private bool _playerInRange = false;
 	private bool _isOpen = false;
 
 	public static int OpenedChestsCount = 0;
@@ -34,7 +33,7 @@ public partial class Chest : StaticBody2D, IInteractable
 			_promptLabel = new Label();
 			AddChild(_promptLabel);
 		}
-		_promptLabel.Text = "[E] Open Chest";
+		_promptLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Open Chest";
 		_promptLabel.Visible = false;
 		DungeonVisuals.StyleWorldPromptLabel(_promptLabel, DungeonVisuals.BrassGold, -25.0f);
 
@@ -80,6 +79,10 @@ public partial class Chest : StaticBody2D, IInteractable
 	private void RpcRequestOpenChest()
 	{
 		if (!IsServerAuthority || _isOpen) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		Player sender = NetworkManager.GetPlayerByPeerId(GetTree(), senderId);
+		if (sender == null || !GodotObject.IsInstanceValid(sender) || sender.IsDead) return;
+		if (sender.GlobalPosition.DistanceTo(GlobalPosition) > 64.0f) return;
 		OpenChestOnServer();
 	}
 
@@ -149,9 +152,14 @@ public partial class Chest : StaticBody2D, IInteractable
 	private void SpawnWeaponReward()
 	{
 		string weaponPath = PickChestWeaponPath();
+		var level = GetTree()?.GetFirstNodeInGroup("Level") as Level;
+		Vector2 dropPos = level != null
+			? level.FindNearestFreeSpot(GlobalPosition + new Vector2(0, 10))
+			: GlobalPosition + new Vector2(0, 10);
+
 		if (IsCoopSession)
 		{
-			(GetTree().GetFirstNodeInGroup("Level") as Level)?.SpawnWeaponPickupAt(GlobalPosition + new Vector2(0, 10), weaponPath);
+			level?.SpawnWeaponPickupAt(dropPos, weaponPath);
 			return;
 		}
 
@@ -162,10 +170,9 @@ public partial class Chest : StaticBody2D, IInteractable
 		if (pickup == null) return;
 
 		pickup.WeaponToGive = GameDataRegistry.LoadFreshWeapon(weaponPath) ?? GD.Load<WeaponData>(weaponPath);
-		pickup.GlobalPosition = GlobalPosition + new Vector2(0, 10);
-		
+		pickup.GlobalPosition = dropPos;
+
 		// Add child to the level node
-		var level = GetTree().GetFirstNodeInGroup("Level");
 		if (level != null)
 		{
 			level.AddChild(pickup);
@@ -186,6 +193,7 @@ public partial class Chest : StaticBody2D, IInteractable
 		if (_isOpen) return;
 		if (_promptLabel != null)
 		{
+			if (show) _promptLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Open Chest";
 			_promptLabel.Visible = show;
 		}
 	}
@@ -197,7 +205,6 @@ public partial class Chest : StaticBody2D, IInteractable
 
 	private void CheckPlayer(Node node, bool entered)
 	{
-		if (_isOpen) return;
 		Player player = node as Player;
 		if (player == null && node != null && node.IsInGroup("Player") && !IsCoopSession)
 		{
@@ -206,11 +213,10 @@ public partial class Chest : StaticBody2D, IInteractable
 
 		if (player != null)
 		{
-			if (IsCoopSession && (!player.IsLocalPlayer || player.IsDead)) return;
-			_playerInRange = entered;
+			if (IsCoopSession && !player.IsLocalPlayer) return;
 			if (entered)
 			{
-				player.RegisterInteractable(this);
+				if (!_isOpen && !player.IsDead) player.RegisterInteractable(this);
 			}
 			else
 			{

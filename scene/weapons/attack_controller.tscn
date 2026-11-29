@@ -6,4 +6,4 @@
 script = ExtResource("1_235ii")
 
 [node name="Timer" type="Timer" parent="."]
-autostart = true
+one_shot = true

@@ -35,14 +35,14 @@ public partial class MainMenu : CanvasLayer
 			else if (root is Slider slider)
 			{
 				slider.SetMeta(ButtonSoundsConnectedMeta, true);
-				slider.MouseEntered += () => PlayUISound(HoverSound);
-				slider.DragStarted += () => PlayUISound(ClickSound);
+				slider.MouseEntered += () => PlayUISound(HoverSound ??= GD.Load<AudioStream>("res://assets/sounds/hover.mp3"));
+				slider.DragStarted += () => PlayUISound(ClickSound ??= GD.Load<AudioStream>("res://assets/sounds/click.mp3"));
 			}
 			else if (root is TabContainer tabContainer)
 			{
 				tabContainer.SetMeta(ButtonSoundsConnectedMeta, true);
-				tabContainer.TabSelected += (_) => PlayUISound(ClickSound);
-				tabContainer.TabHovered += (_) => PlayUISound(HoverSound);
+				tabContainer.TabSelected += (_) => PlayUISound(ClickSound ??= GD.Load<AudioStream>("res://assets/sounds/click.mp3"));
+				tabContainer.TabHovered += (_) => PlayUISound(HoverSound ??= GD.Load<AudioStream>("res://assets/sounds/hover.mp3"));
 			}
 		}
 
@@ -695,7 +695,7 @@ public partial class MainMenu : CanvasLayer
 		}
 
 		var hpStat = CreateHeroStatRow("VITALITY (HP)", DungeonVisuals.Crimson, 80.0f);
-		var mpStat = CreateHeroStatRow("ARCANE POOL (MP)", DungeonVisuals.ManaBlue, 180.0f);
+		var mpStat = CreateHeroStatRow("ARCANE POOL (MP)", DungeonVisuals.ManaBlue, 200.0f);
 		var spdStat = CreateHeroStatRow("AGILITY (SPEED)", DungeonVisuals.Emerald, 85.0f);
 
 		var arsenalCard = new PanelContainer
@@ -817,8 +817,8 @@ public partial class MainMenu : CanvasLayer
 				SetHeroDetails(
 					"KNIGHT — VANGUARD",
 					knightData,
-					"STARTING ARSENAL: Battle Axe",
-					"Whirlwind Spin (360° Cleave)",
+					"STARTING ARSENAL: Axe",
+					"None (Standard Combat)",
 					"Balanced frontline warrior with high durability, +15% Melee Res, and heavy cleaving strikes.");
 			}
 			else if (currentCardIndex == 1)
@@ -827,7 +827,7 @@ public partial class MainMenu : CanvasLayer
 					"MAGICIAN — SCHOLAR",
 					magicianData,
 					"STARTING ARSENAL: Magic Staff",
-					"Arcane Bolt Volley (Piercing)",
+					"None (Standard Combat)",
 					"Huge mana pool, fast mana regen, +15% Ranged Res & glowing piercing bolts.");
 			}
 			else if (currentCardIndex == 2)
@@ -836,7 +836,7 @@ public partial class MainMenu : CanvasLayer
 					"ROGUE — ASSASSIN",
 					rogueData,
 					"STARTING ARSENAL: Dagger + Revolver",
-					"Shadow Step Strike (Backstab)",
+					"None (Standard Combat)",
 					"Fastest runner in the dungeon! Starts with two weapons & +10% All Resist.");
 			}
 			else
@@ -845,7 +845,7 @@ public partial class MainMenu : CanvasLayer
 				SetHeroDetails(
 					"BERSERKER — WARLORD",
 					berserkerData,
-					"STARTING ARSENAL: Double Battle Axe",
+					"STARTING ARSENAL: Battle Axe",
 					"Returning Boomerang Throw",
 					$"Unstoppable dwarf juggernaut with {bHp} HP, passive HP regen & +20% Melee Res.");
 			}
@@ -853,20 +853,24 @@ public partial class MainMenu : CanvasLayer
 
 		updateCardUI();
 
+		int lastHeroClickIndex = -1;
+		ulong lastHeroClickMs = 0;
+
 		for (int i = 0; i < heroCount; i++)
 		{
 			int capturedIndex = i;
 			cardButtons[i].Pressed += () =>
 			{
-				if (currentCardIndex == capturedIndex)
+				ulong now = Time.GetTicksMsec();
+				if (currentCardIndex == capturedIndex && lastHeroClickIndex == capturedIndex && (now - lastHeroClickMs) < 400)
 				{
 					confirmSelection();
+					return;
 				}
-				else
-				{
-					currentCardIndex = capturedIndex;
-					updateCardUI();
-				}
+				currentCardIndex = capturedIndex;
+				lastHeroClickIndex = capturedIndex;
+				lastHeroClickMs = now;
+				updateCardUI();
 			};
 		}
 
@@ -903,10 +907,11 @@ public partial class MainMenu : CanvasLayer
 		ConnectButtonSounds(charSelectRoot);
 	}
 
-	private readonly System.Collections.Generic.List<(string SlotId, Button Btn, bool Occupied)> _slotButtons = new();
+	private readonly System.Collections.Generic.List<(string SlotId, Button Btn, bool Occupied, bool Corrupted)> _slotButtons = new();
 	private Label _slotHeaderLabel = null;
 	private ColorRect _slotDivider = null;
 	private Button _launchSlotBtn = null;
+	private Control _deleteConfirmDialog = null;
 
 	private void ShowSlotSelection(bool isLoadMode)
 	{
@@ -1065,8 +1070,9 @@ public partial class MainMenu : CanvasLayer
 			string slotId = i.ToString();
 			var slotSave = SaveManager.LoadSave(slotId);
 			bool occupied = slotSave != null;
+			bool corrupted = !occupied && SaveManager.IsSaveCorrupted(slotId);
 			if (occupied && string.IsNullOrEmpty(firstOccupiedSlot)) firstOccupiedSlot = slotId;
-			if (!occupied && string.IsNullOrEmpty(firstEmptySlot)) firstEmptySlot = slotId;
+			if (!occupied && !corrupted && string.IsNullOrEmpty(firstEmptySlot)) firstEmptySlot = slotId;
 
 			var btn = new Button
 			{
@@ -1081,6 +1087,11 @@ public partial class MainMenu : CanvasLayer
 				btn.Text = $"#{slotId}  {slotSave.CharacterName.ToUpper()}  •  FLOOR {slotSave.CurrentLevelIndex}";
 				DungeonVisuals.StyleButton(btn, DungeonVisuals.BrassGold, titleFont, 23, 5, DungeonVisuals.ObsidianCard, 14, 4);
 			}
+			else if (corrupted)
+			{
+				btn.Text = $"#{slotId}  — [CORRUPTED SAVE] —";
+				DungeonVisuals.StyleButton(btn, DungeonVisuals.Crimson, titleFont, 23, 5, new Color(0.16f, 0.04f, 0.05f, 0.95f), 14, 4);
+			}
 			else
 			{
 				btn.Text = $"#{slotId}  — EMPTY SLOT —";
@@ -1088,7 +1099,7 @@ public partial class MainMenu : CanvasLayer
 				DungeonVisuals.StyleButton(btn, DungeonVisuals.IronBorder, titleFont, 23, 5, DungeonVisuals.ObsidianDeep, 14, 4);
 			}
 
-			_slotButtons.Add((slotId, btn, occupied));
+			_slotButtons.Add((slotId, btn, occupied, corrupted));
 			btn.Pressed += () => OnSlotClicked(slotId, isLoadMode);
 		}
 
@@ -1104,6 +1115,7 @@ public partial class MainMenu : CanvasLayer
 		slotSelectRoot.AddChild(backBtn);
 
 		backBtn.Pressed += () => {
+			slotSelectRoot.GetParent()?.RemoveChild(slotSelectRoot);
 			slotSelectRoot.QueueFree();
 			_activeOverlay = null;
 			if (isLoadMode)
@@ -1129,11 +1141,9 @@ public partial class MainMenu : CanvasLayer
 		slotSelectRoot.AddChild(_deleteBtn);
 
 		_deleteBtn.Pressed += () => {
-			if (!string.IsNullOrEmpty(_selectedSlotId)) {
-				SaveManager.DeleteSave(_selectedSlotId);
-				slotSelectRoot.QueueFree();
-				_activeOverlay = null;
-				ShowSlotSelection(isLoadMode);
+			if (!string.IsNullOrEmpty(_selectedSlotId))
+			{
+				ShowDeleteConfirmationDialog(slotSelectRoot, _selectedSlotId, isLoadMode);
 			}
 		};
 
@@ -1149,6 +1159,95 @@ public partial class MainMenu : CanvasLayer
 		}
 
 		ConnectButtonSounds(slotSelectRoot);
+	}
+
+	private void ShowDeleteConfirmationDialog(Control slotSelectRoot, string slotId, bool isLoadMode)
+	{
+		if (_deleteConfirmDialog != null && GodotObject.IsInstanceValid(_deleteConfirmDialog))
+		{
+			_deleteConfirmDialog.QueueFree();
+		}
+
+		var titleFont = GameResourceCache.GetSilverFont();
+		_deleteConfirmDialog = new Control { Name = "DeleteConfirmDialog" };
+		_deleteConfirmDialog.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+		slotSelectRoot.AddChild(_deleteConfirmDialog);
+
+		var dim = new ColorRect { Color = new Color(0f, 0f, 0f, 0.72f) };
+		dim.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+		_deleteConfirmDialog.AddChild(dim);
+
+		var center = new CenterContainer();
+		center.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+		_deleteConfirmDialog.AddChild(center);
+
+		var card = new PanelContainer { CustomMinimumSize = new Vector2(360, 152) };
+		card.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
+			DungeonVisuals.ObsidianDeep, DungeonVisuals.Crimson, 2, 5, 10));
+		center.AddChild(card);
+
+		var margin = new MarginContainer();
+		margin.AddThemeConstantOverride("margin_left", 20);
+		margin.AddThemeConstantOverride("margin_right", 20);
+		margin.AddThemeConstantOverride("margin_top", 16);
+		margin.AddThemeConstantOverride("margin_bottom", 16);
+		card.AddChild(margin);
+
+		var vbox = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+		vbox.AddThemeConstantOverride("separation", 12);
+		margin.AddChild(vbox);
+
+		var titleLbl = new Label
+		{
+			Text = $"DELETE SAVE SLOT #{slotId}?",
+			HorizontalAlignment = HorizontalAlignment.Center
+		};
+		if (titleFont != null) titleLbl.AddThemeFontOverride("font", titleFont);
+		titleLbl.AddThemeFontSizeOverride("font_size", 28);
+		titleLbl.AddThemeColorOverride("font_color", DungeonVisuals.CrimsonBright);
+		DungeonVisuals.ApplyPixelOutline(titleLbl, 2);
+		vbox.AddChild(titleLbl);
+
+		var descLbl = new Label
+		{
+			Text = "This action permanently removes the saved expedition.",
+			HorizontalAlignment = HorizontalAlignment.Center,
+			AutowrapMode = TextServer.AutowrapMode.WordSmart
+		};
+		if (titleFont != null) descLbl.AddThemeFontOverride("font", titleFont);
+		descLbl.AddThemeFontSizeOverride("font_size", 18);
+		descLbl.AddThemeColorOverride("font_color", DungeonVisuals.Parchment);
+		vbox.AddChild(descLbl);
+
+		var btnRow = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+		btnRow.AddThemeConstantOverride("separation", 14);
+		vbox.AddChild(btnRow);
+
+		var cancelBtn = new Button { Text = "CANCEL", CustomMinimumSize = new Vector2(128, 34) };
+		DungeonVisuals.StyleButton(cancelBtn, DungeonVisuals.IronBorder.Lightened(0.35f), titleFont, 22, 4);
+		cancelBtn.Pressed += () =>
+		{
+			_deleteConfirmDialog?.QueueFree();
+			_deleteConfirmDialog = null;
+		};
+		btnRow.AddChild(cancelBtn);
+
+		var confirmBtn = new Button { Text = "DELETE", CustomMinimumSize = new Vector2(128, 34) };
+		DungeonVisuals.StyleButton(confirmBtn, DungeonVisuals.Crimson, titleFont, 22, 4, new Color(0.22f, 0.05f, 0.06f, 0.96f));
+		confirmBtn.Pressed += () =>
+		{
+			_deleteConfirmDialog = null;
+			SaveManager.DeleteSave(slotId);
+			slotSelectRoot.GetParent()?.RemoveChild(slotSelectRoot);
+			slotSelectRoot.QueueFree();
+			_activeOverlay = null;
+			ShowSlotSelection(isLoadMode);
+		};
+		btnRow.AddChild(confirmBtn);
+
+		DungeonVisuals.AttachFrameAccent(card, DungeonVisuals.Crimson, 5);
+		ConnectButtonSounds(_deleteConfirmDialog);
+		DungeonVisuals.AnimateModalOpen(card, dim);
 	}
 
 	private void OnSlotClicked(string slotId, bool isLoadMode)
@@ -1170,16 +1269,17 @@ public partial class MainMenu : CanvasLayer
 	{
 		var slotSave = SaveManager.LoadSave(slotId);
 		bool isOccupied = slotSave != null;
+		bool isCorrupted = !isOccupied && SaveManager.IsSaveCorrupted(slotId);
 		if (_deleteBtn != null)
 		{
-			_deleteBtn.Visible = isOccupied;
+			_deleteBtn.Visible = isOccupied || isCorrupted;
 		}
 		if (_launchSlotBtn != null)
 		{
 			_launchSlotBtn.Visible = !isLoadMode || isOccupied;
 			if (!isLoadMode)
 			{
-				_launchSlotBtn.Text = isOccupied
+				_launchSlotBtn.Text = (isOccupied || isCorrupted)
 					? $"OVERWRITE & START AS {_selectedCharacterName.ToUpper()} >"
 					: $"START EXPEDITION AS {_selectedCharacterName.ToUpper()} >";
 			}
@@ -1196,21 +1296,19 @@ public partial class MainMenu : CanvasLayer
 			bool isSelected = entry.SlotId == slotId;
 			Color accent = isSelected
 				? DungeonVisuals.ArcaneCyan
-				: (entry.Occupied ? DungeonVisuals.BrassGold : DungeonVisuals.IronBorder);
+				: (entry.Corrupted ? DungeonVisuals.Crimson : (entry.Occupied ? DungeonVisuals.BrassGold : DungeonVisuals.IronBorder));
 			Color bg = isSelected
 				? new Color(0.14f, 0.18f, 0.26f, 0.98f)
-				: (entry.Occupied ? DungeonVisuals.ObsidianCard : DungeonVisuals.ObsidianDeep);
+				: (entry.Corrupted ? new Color(0.16f, 0.04f, 0.05f, 0.95f) : (entry.Occupied ? DungeonVisuals.ObsidianCard : DungeonVisuals.ObsidianDeep));
 			DungeonVisuals.StyleButton(entry.Btn, accent, titleFont, 23, 5, bg, 14, 4);
 		}
 
-		SelectSlotDetails(slotId);
+		SelectSlotDetails(slotId, slotSave, isCorrupted);
 	}
 
-	private void SelectSlotDetails(string slotId)
+	private void SelectSlotDetails(string slotId, SaveData slotSave, bool isCorrupted)
 	{
 		if (_infoLabel == null) return;
-
-		var slotSave = SaveManager.LoadSave(slotId);
 
 		if (slotSave != null)
 		{
@@ -1232,6 +1330,18 @@ public partial class MainMenu : CanvasLayer
 				$"PLAYED TIME: {timeStr}   •   GOLD: {slotSave.Coins}\n" +
 				$"ABILITIES: [Q] Lv {slotSave.Ability1Level}/4  •  [V] Lv {slotSave.Ability2Level}/4   •   RELICS: {relicCount}\n" +
 				$"ARSENAL: {weapons}";
+			_infoLabel.HorizontalAlignment = HorizontalAlignment.Left;
+		}
+		else if (isCorrupted)
+		{
+			if (_slotHeaderLabel != null)
+			{
+				_slotHeaderLabel.Text = $"SLOT #{slotId}  —  CORRUPTED SAVE";
+				_slotHeaderLabel.AddThemeColorOverride("font_color", DungeonVisuals.CrimsonBright);
+			}
+			_infoLabel.Text =
+				"This save file could not be read and no valid backup was found.\n\n" +
+				"You can delete this slot or overwrite it by starting a New Expedition.";
 			_infoLabel.HorizontalAlignment = HorizontalAlignment.Left;
 		}
 		else
@@ -1336,11 +1446,19 @@ public partial class MainMenu : CanvasLayer
 
 		if (@event.IsActionPressed("ui_cancel") && _activeOverlay != null && GodotObject.IsInstanceValid(_activeOverlay))
 		{
+			if (_deleteConfirmDialog != null && GodotObject.IsInstanceValid(_deleteConfirmDialog))
+			{
+				_deleteConfirmDialog.QueueFree();
+				_deleteConfirmDialog = null;
+				GetViewport().SetInputAsHandled();
+				return;
+			}
 			if (_activeOverlay is CoopLobbyOverlay)
 			{
 				return;
 			}
 			string overlayName = _activeOverlay.Name;
+			_activeOverlay.GetParent()?.RemoveChild(_activeOverlay);
 			_activeOverlay.QueueFree();
 			_activeOverlay = null;
 			if (overlayName == "SlotSelectRoot" && !_isLoadSlotMode)

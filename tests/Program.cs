@@ -55,6 +55,11 @@ internal static class Program
 		Test_SpikeRatiosAndSpikeEvent();
 		Test_RealTimeMoveSpeedCalculation();
 		Test_TresResourcePropertyParsing();
+		Test_PitchBlackAmbientLight();
+		Test_ShopOfferCostOverflowProtection();
+		Test_RelicDraftEdgeCasesAndMadnessContinuity();
+		Test_EnemyAttackDamageResolution();
+		Test_MinimapAndTabFormattingHelpers();
 
 		Console.WriteLine($"Unit tests finished: {_passed} passed, {_failed} failed.");
 		return _failed == 0 ? 0 : 1;
@@ -686,5 +691,90 @@ MaxHealth = 9999.0
 		Assert(!GameLogic.TryParseTresFloat("NaN", out _) && !GameLogic.TryParseTresFloat("inf", out _), "TryParseTresFloat rejects NaN/inf");
 		Assert(!GameLogic.TryParseTresInt("12.5", out _), "TryParseTresInt rejects float");
 		Assert(!GameLogic.TryParseTresBool("maybe", out _), "TryParseTresBool rejects non-bool");
+	}
+
+	private static void Test_PitchBlackAmbientLight()
+	{
+		float[] brightnesses = { 0.5f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f };
+		foreach (float b in brightnesses)
+		{
+			float normal = GameLogic.CalculateAmbientLight(b);
+			float pitchBlack = GameLogic.CalculatePitchBlackAmbientLight(b);
+			Assert(pitchBlack < normal, $"PitchBlack ({pitchBlack:0.###}) must be strictly darker than normal ({normal:0.###}) at brightness {b}");
+			Assert(pitchBlack >= 0.04f, $"PitchBlack ({pitchBlack:0.###}) stays >= 0.04 floor at brightness {b}");
+		}
+		Assert(MathF.Abs(GameLogic.CalculatePitchBlackAmbientLight(1.0f) - 0.0675f) < 0.001f, "Default brightness PitchBlack ambient is 0.0675");
+	}
+
+	private static void Test_ShopOfferCostOverflowProtection()
+	{
+		AssertEqual(0, GameLogic.CalculateShopOfferCost(0, 5, 3), "Free offer stays 0 gold");
+		AssertEqual(10, GameLogic.CalculateShopOfferCost(10, 1, 0), "Floor 1 first purchase = base cost");
+		AssertEqual(14, GameLogic.CalculateShopOfferCost(10, 3, 0), "Floor 3 adds +4 floor bonus");
+		AssertEqual(21, GameLogic.CalculateShopOfferCost(10, 3, 1), "Repeat purchase scales 1.5x");
+		int huge = GameLogic.CalculateShopOfferCost(50, 200, 100);
+		Assert(huge > 0 && huge <= 99999, $"Extreme repeat count does not overflow int (got {huge})");
+	}
+
+	private static void Test_RelicDraftEdgeCasesAndMadnessContinuity()
+	{
+		var allIds = new List<string>();
+		foreach (var r in GameLogic.AllRelics) allIds.Add(r.Id);
+		var noneLeft = GameLogic.PickRelicChoices(allIds, _ => 0, 3);
+		AssertEqual(0, noneLeft.Count, "PickRelicChoices returns empty when all relics owned");
+
+		var nullRngPicks = GameLogic.PickRelicChoices(null, null, 3);
+		AssertEqual(3, nullRngPicks.Count, "PickRelicChoices handles null nextInt safely");
+
+		var zeroCountPicks = GameLogic.PickRelicChoices(null, _ => 0, 0);
+		AssertEqual(0, zeroCountPicks.Count, "PickRelicChoices handles count <= 0");
+
+		float critAt0 = GameLogic.GetMadnessCritMultiplier(21, 0.0f);
+		float critAt1 = GameLogic.GetMadnessCritMultiplier(21, 1.0f);
+		float critAt50 = GameLogic.GetMadnessCritMultiplier(21, 50.0f);
+		float critAt100 = GameLogic.GetMadnessCritMultiplier(21, 100.0f);
+		Assert(MathF.Abs(critAt0 - 1.50f) < 0.001f, "Madness 0 crit mult 1.50x");
+		Assert(critAt1 > critAt0 && (critAt1 - critAt0) < 0.02f, "Madness crit multiplier is continuous at 0+");
+		Assert(MathF.Abs(critAt50 - 1.75f) < 0.001f, "Madness 50 crit mult 1.75x");
+		Assert(MathF.Abs(critAt100 - 2.00f) < 0.001f, "Madness 100 crit mult 2.00x");
+	}
+
+	private static void Test_EnemyAttackDamageResolution()
+	{
+		// EnemyData.Damage overrides shared weapon damage (e.g. Chort=8, BigDemon=14 over orc_melee=6)
+		Assert(MathF.Abs(GameLogic.ResolveEnemyAttackDamage(8.0f, 6.0f, 1.0f) - 8.0f) < 0.001f, "Chort uses Config.Damage (8) instead of shared orc_melee (6)");
+		Assert(MathF.Abs(GameLogic.ResolveEnemyAttackDamage(14.0f, 6.0f, 1.5f) - 21.0f) < 0.001f, "BigDemon boss scales Config.Damage (14 * 1.5 = 21)");
+		Assert(MathF.Abs(GameLogic.ResolveEnemyAttackDamage(12.0f, 6.0f, 1.15f) - 13.8f) < 0.001f, "Mimic scales base 12 * 1.15 = 13.8");
+		// Fallback to weapon damage when Config.Damage <= 0
+		Assert(MathF.Abs(GameLogic.ResolveEnemyAttackDamage(0.0f, 6.0f, 1.25f) - 7.5f) < 0.001f, "Fallback to weapon damage when Config.Damage is 0");
+		Assert(MathF.Abs(GameLogic.ResolveEnemyAttackDamage(-5.0f, 4.0f, 1.0f) - 4.0f) < 0.001f, "Fallback to weapon damage when Config.Damage is negative");
+		// Clamping negative multiplier
+		Assert(MathF.Abs(GameLogic.ResolveEnemyAttackDamage(10.0f, 6.0f, -1.0f)) < 0.001f, "Negative multiplier clamps to 0");
+	}
+
+	private static void Test_MinimapAndTabFormattingHelpers()
+	{
+		int normalRadius = GameLogic.GetMinimapRevealRadiusTiles(GameLogic.FloorEventType.None);
+		int frenzyRadius = GameLogic.GetMinimapRevealRadiusTiles(GameLogic.FloorEventType.ImpFrenzy);
+		int spikeRadius = GameLogic.GetMinimapRevealRadiusTiles(GameLogic.FloorEventType.SpikeChamber);
+		int pitchBlackRadius = GameLogic.GetMinimapRevealRadiusTiles(GameLogic.FloorEventType.PitchBlack);
+
+		AssertEqual(9, normalRadius, "Normal minimap reveal radius is 9 tiles");
+		AssertEqual(normalRadius, frenzyRadius, "ImpFrenzy uses normal minimap reveal radius");
+		AssertEqual(normalRadius, spikeRadius, "SpikeChamber uses normal minimap reveal radius");
+		AssertEqual(5, pitchBlackRadius, "PitchBlack tightens minimap reveal radius to 5 tiles");
+		Assert(pitchBlackRadius < normalRadius, "PitchBlack radius strictly smaller than normal");
+
+		AssertEqual("Piercing", GameLogic.FormatSingleWeaponUpgradeShortName("SINGLE_PIERCING"), "Format SINGLE_PIERCING");
+		AssertEqual("Multishot", GameLogic.FormatSingleWeaponUpgradeShortName("SINGLE_MULTISHOT"), "Format SINGLE_MULTISHOT");
+		AssertEqual("Extended Mag", GameLogic.FormatSingleWeaponUpgradeShortName("SINGLE_EXTENDED_MAG"), "Format SINGLE_EXTENDED_MAG");
+		AssertEqual("Sharpened", GameLogic.FormatSingleWeaponUpgradeShortName("SINGLE_SHARPENED_CORE"), "Format SINGLE_SHARPENED_CORE");
+		AssertEqual("", GameLogic.FormatSingleWeaponUpgradeShortName(""), "Empty upgrade ID returns empty");
+
+		AssertEqual("Total (x3): +75 Max HP", GameLogic.FormatStackedShopBonusSummary("STAT_MAX_HP", 3), "Heartstone x3 summary");
+		AssertEqual("Total (x2): +20% Weapon DMG", GameLogic.FormatStackedShopBonusSummary("GLOBAL_WEAPON_DMG", 2), "Whetstone x2 summary");
+		AssertEqual("Total (x2): +0.5 HP/s", GameLogic.FormatStackedShopBonusSummary("STAT_HP_REGEN", 2), "Ring of Regen x2 summary");
+		AssertEqual("Total (x10): +220% DMG, +150% Rad [Q]", GameLogic.FormatStackedShopBonusSummary("ABILITY_1_POWER", 10), "Grimoire of Flame radius caps at +150%");
+		AssertEqual("", GameLogic.FormatStackedShopBonusSummary("STAT_MAX_HP", 0), "Zero stacks returns empty");
 	}
 }

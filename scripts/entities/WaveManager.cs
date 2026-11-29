@@ -75,8 +75,10 @@ public partial class WaveManager : Node2D
 
 		for (int i = 0; i < enemyCount; i++)
 		{
-			await ToSignal(GetTree().CreateTimer(spawnDelay, processAlways: false), "timeout");
-			if (!IsInsideTree()) return;
+			var tree = GetTree();
+			if (tree == null) return;
+			await ToSignal(tree.CreateTimer(spawnDelay, processAlways: false), "timeout");
+			if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
 
 			bool spawnAsBoss = isBossWave && (i == enemyCount - 1);
 			bool forceImp = !spawnAsBoss && extraImps > 0 && i >= (enemyCount - extraImps - (isBossWave ? 1 : 0));
@@ -115,14 +117,17 @@ public partial class WaveManager : Node2D
 
 		if (isBoss)
 		{
-			if (levelIndex % 15 == 0)
-				scenePath = "res://scene/actors/big_demon.tscn";
-			else if (levelIndex % 10 == 0)
-				scenePath = "res://scene/actors/quagmire.tscn";
-			else if (levelIndex % 5 == 0 && levelIndex >= 5)
-				scenePath = "res://scene/actors/big_demon.tscn";
+			if (levelIndex >= 5 && levelIndex % 5 == 0)
+			{
+				// Alternate BigDemon (floors 5, 15, 25, ...) and Quagmire (floors 10, 20, 30, ...)
+				scenePath = ((levelIndex / 5) % 2 == 1)
+					? "res://scene/actors/big_demon.tscn"
+					: "res://scene/actors/quagmire.tscn";
+			}
 			else
+			{
 				scenePath = "res://scene/actors/orc_warrior.tscn";
+			}
 		}
 		else if (forceImp)
 		{
@@ -250,15 +255,33 @@ public partial class WaveManager : Node2D
 		enemy.GlobalPosition = spawnPos;
 		if (isBoss && enemy is Enemy bossEnemy)
 		{
-			bossEnemy.Ready += () => bossEnemy.PromoteToBoss(levelIndex);
+			bossEnemy.Ready += () =>
+			{
+				if (GodotObject.IsInstanceValid(bossEnemy) && !bossEnemy.IsQueuedForDeletion())
+				{
+					bossEnemy.PromoteToBoss(levelIndex);
+				}
+			};
 		}
 		else if (eliteModInt > 0 && enemy is Enemy eliteEnemy)
 		{
 			var chosenMod = (Enemy.EliteModifier)eliteModInt;
-			eliteEnemy.Ready += () => eliteEnemy.PromoteToElite(chosenMod, levelIndex);
+			eliteEnemy.Ready += () =>
+			{
+				if (GodotObject.IsInstanceValid(eliteEnemy) && !eliteEnemy.IsQueuedForDeletion())
+				{
+					eliteEnemy.PromoteToElite(chosenMod, levelIndex);
+				}
+			};
 		}
 
-		GetParent().CallDeferred("add_child", enemy);
+		Node parent = GetParent();
+		if (parent == null || parent.IsQueuedForDeletion())
+		{
+			enemy.QueueFree();
+			return;
+		}
+		parent.AddChild(enemy);
 
 		if (isServerSpawn)
 		{
@@ -270,20 +293,24 @@ public partial class WaveManager : Node2D
 	private void OnEnemyDied(Node2D enemy)
 	{
 		if (!IsServerAuthority) return;
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
 		if (enemy is Enemy e && !e.HasDied && e.CurrentHealth > 0) return;
 
 		_enemiesAlive = Mathf.Max(0, _enemiesAlive - 1);
 		Vector2 lastEnemyPos = IsInstanceValid(enemy) ? enemy.GlobalPosition : Vector2.Zero;
 
-		CheckWaveCleared(lastEnemyPos);
+		CallDeferred(nameof(CheckWaveCleared), lastEnemyPos);
 	}
 
 	private void CheckWaveCleared(Vector2 lastEnemyPos)
 	{
 		if (!IsServerAuthority) return;
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
 		if (!_waveInProgress || _isSpawning || _enemiesToSpawn > 0 || _enemiesAlive > 0) return;
 
-		var level = GetTree().GetFirstNodeInGroup("Level") as Level;
+		var tree = GetTree();
+		if (tree == null) return;
+		var level = tree.GetFirstNodeInGroup("Level") as Level;
 		Vector2 chestPos = lastEnemyPos != Vector2.Zero ? lastEnemyPos : Vector2.Zero;
 		Vector2 stairsPos = Vector2.Zero;
 

@@ -7,6 +7,7 @@ script = ExtResource("1_jdw6m")
 EnemyName = "Orc"
 Speed = 40.0
 MaxHealth = 28
+Damage = 6.0
 AttackRange = 25.0
 PreAttackDelay = 0.4
 StopDuration = 0.2

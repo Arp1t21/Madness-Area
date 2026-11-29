@@ -15,6 +15,11 @@ public partial class ManaCrystal : PickupItem
 		return _manaSound ??= GD.Load<AudioStream>("res://assets/sounds/buff_collecting.wav");
 	}
 
+	protected override bool CanPlayerPickup(Player player)
+	{
+		return base.CanPlayerPickup(player) && player.CurrentMana < player.MaxManaEffective - 0.1f;
+	}
+
 	protected override void ApplyPickupEffect(Player player)
 	{
 		if (NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession)

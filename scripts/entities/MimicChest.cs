@@ -50,7 +50,7 @@ public partial class MimicChest : Node2D, IInteractable
 
 		_promptLabel = new Label
 		{
-			Text = "[E] Open Chest",
+			Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Open Chest",
 			Visible = false
 		};
 		DungeonVisuals.StyleWorldPromptLabel(_promptLabel, DungeonVisuals.BrassGold, -25.0f);
@@ -71,7 +71,7 @@ public partial class MimicChest : Node2D, IInteractable
 		var hitArea = new Area2D
 		{
 			CollisionLayer = 0,
-			CollisionMask = 0xFFFF
+			CollisionMask = 4
 		};
 		hitArea.AddChild(new CollisionShape2D
 		{
@@ -93,12 +93,23 @@ public partial class MimicChest : Node2D, IInteractable
 
 	private void CheckRange(Node node, bool entered)
 	{
-		if (_woken) return;
-		if (node is Player p && p.IsLocalPlayer && !p.IsDead)
+		if (node is Player p && p.IsLocalPlayer)
 		{
-			if (entered) p.RegisterInteractable(this);
-			else p.UnregisterInteractable(this);
+			if (entered)
+			{
+				if (!_woken && !p.IsDead) p.RegisterInteractable(this);
+			}
+			else
+			{
+				p.UnregisterInteractable(this);
+			}
 		}
+	}
+
+	private void UnregisterFromLocalPlayer()
+	{
+		var local = NetworkManager.GetLocalPlayer(GetTree());
+		local?.UnregisterInteractable(this);
 	}
 
 	public void Interact(Player player)
@@ -118,12 +129,17 @@ public partial class MimicChest : Node2D, IInteractable
 	private void RpcRequestWakeMimic()
 	{
 		if (!IsServerAuthority || _woken) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		Player sender = NetworkManager.GetPlayerByPeerId(GetTree(), senderId);
+		if (sender == null || !GodotObject.IsInstanceValid(sender) || sender.IsDead) return;
+		if (sender.GlobalPosition.DistanceTo(GlobalPosition) > 64.0f) return;
 		WakeUp();
 	}
 
 	public void WakeUp()
 	{
 		if (_woken) return;
+		UnregisterFromLocalPlayer();
 		if (IsCoopSession)
 		{
 			if (!IsServerAuthority) return;
@@ -143,12 +159,16 @@ public partial class MimicChest : Node2D, IInteractable
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (IsCoopSession && sender != 0 && sender != 1) return;
 		_woken = true;
+		UnregisterFromLocalPlayer();
 		RunWakeUpSequenceAsync(netId);
 	}
 
 	private async void RunWakeUpSequenceAsync(int netId)
 	{
 		if (_promptLabel != null) _promptLabel.Visible = false;
+
+		var level = GetTree()?.GetFirstNodeInGroup("Level") as Level;
+		int floorGenId = level != null ? level.FloorGenerationId : 0;
 
 		Node host = GetParent();
 		if (host != null)
@@ -157,11 +177,18 @@ public partial class MimicChest : Node2D, IInteractable
 		}
 
 		if (_sprite != null) _sprite.Texture = _jawHalfTex;
-		await ToSignal(GetTree().CreateTimer(0.11f, processAlways: false), "timeout");
-		if (!GodotObject.IsInstanceValid(this)) return;
+		var tree = GetTree();
+		if (tree == null) return;
+		await ToSignal(tree.CreateTimer(0.11f, processAlways: false), "timeout");
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
+		if (level != null && GodotObject.IsInstanceValid(level) && level.FloorGenerationId != floorGenId) return;
+
 		if (_sprite != null) _sprite.Texture = _jawOpenTex;
-		await ToSignal(GetTree().CreateTimer(0.11f, processAlways: false), "timeout");
-		if (!GodotObject.IsInstanceValid(this)) return;
+		tree = GetTree();
+		if (tree == null) return;
+		await ToSignal(tree.CreateTimer(0.11f, processAlways: false), "timeout");
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
+		if (level != null && GodotObject.IsInstanceValid(level) && level.FloorGenerationId != floorGenId) return;
 
 		var mimic = new MimicEnemy(LevelIndex);
 		if (netId > 0)
@@ -170,7 +197,10 @@ public partial class MimicChest : Node2D, IInteractable
 			mimic.Name = $"Enemy_{netId}";
 		}
 		mimic.GlobalPosition = GlobalPosition;
-		host?.AddChild(mimic);
+		if (host != null && GodotObject.IsInstanceValid(host) && !host.IsQueuedForDeletion())
+		{
+			host.AddChild(mimic);
+		}
 
 		QueueFree();
 	}
@@ -181,6 +211,10 @@ public partial class MimicChest : Node2D, IInteractable
 	{
 		if (_promptLabel != null && !_woken)
 		{
+			if (show)
+			{
+				_promptLabel.Text = $"[{SettingsManager.GetActionKeyLabel("interact", "E")}] Open Chest";
+			}
 			_promptLabel.Visible = show;
 		}
 	}
@@ -195,20 +229,22 @@ public partial class MimicEnemy : Enemy
 	public MimicEnemy(int floorIndex)
 	{
 		_spawnFloor = Math.Max(1, floorIndex);
-		CollisionLayer = 0;
+		CollisionLayer = 1;
 		CollisionMask = 1;
 	}
 
 	protected override Color WarningLabelColor => new Color(1.0f, 0.28f, 0.35f);
+	protected override int FallbackFloorIndex => _spawnFloor;
 
 	public override void _Ready()
 	{
+		// Base mini-boss stats (floor tier HP/Damage scaling and co-op scaling are applied once inside Enemy._Ready)
 		Config = new EnemyData
 		{
 			EnemyName = "Treasure Mimic",
 			Speed = 64.0f,
-			MaxHealth = 48 + (_spawnFloor - 1) * 14,
-			Damage = 11.0f + (_spawnFloor - 1) * 1.4f,
+			MaxHealth = 62,
+			Damage = 12.0f,
 			AttackRange = 22.0f,
 			PreAttackDelay = 0.28f,
 			StopDuration = 0.45f,
@@ -334,7 +370,8 @@ public partial class MimicEnemy : Enemy
 					var c = coinPrefab.Instantiate() as Node2D;
 					if (c != null)
 					{
-						c.GlobalPosition = dropPos + new Vector2((float)GD.RandRange(-10, 10), (float)GD.RandRange(-10, 10));
+						Vector2 rawPos = dropPos + new Vector2((float)GD.RandRange(-10, 10), (float)GD.RandRange(-10, 10));
+						c.GlobalPosition = level != null ? level.FindNearestFreeSpot(rawPos) : rawPos;
 						parentNode.CallDeferred("add_child", c);
 					}
 				}
