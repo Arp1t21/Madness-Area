@@ -1,18 +1,47 @@
 # Godot 4+ specific ignores
 .godot/
-/android/
 .mono/
-data_*
+/android/
+data_*/
+override.cfg
+export_credentials.cfg
+*.translation
 
-# .NET / IDEs / OS clutter
-bin/
-obj/
+# Export / build artifacts
+builds/
+export/
+*.pck
+*.exe
+*.dll
+*.pdb
+
+# .NET / C# build & test outputs
+[Bb]in/
+[Oo]bj/
+TestResults/
+*.nupkg
+*.snupkg
+
+# IDEs & editors
 .vs/
 .vscode/
+.idea/
 *.user
 *.suo
+*.userosscache
+*.sln.docstates
+*.sln.iml
+
+# Temporary files, logs & local saves
 *.tmp
-*~
 *.bak
+*.orig
+*.swp
+*~
+*.log
+save_*.json*
+
+# OS clutter
 .DS_Store
 Thumbs.db
+Desktop.ini
