@@ -2,7 +2,7 @@
 
 [ext_resource type="Script" uid="uid://db0rtbnaok08e" path="res://scripts/entities/enemy/Archer.cs" id="1_script"]
 [ext_resource type="Resource" uid="uid://bwt2x0ctk4fem" path="res://data/enemies/archer.tres" id="2_config"]
-[ext_resource type="Resource" path="res://data/waepons/enemies/archer_bow.tres" id="3_weapon"]
+[ext_resource type="Resource" path="res://data/weapons/enemies/archer_bow.tres" id="3_weapon"]
 [ext_resource type="Texture2D" uid="uid://cbnnefh0wy7nn" path="res://assets/sprites/lizard/lizard_f_idle_anim_f0.png" id="4_idle0"]
 [ext_resource type="Texture2D" uid="uid://jww674ej2tyf" path="res://assets/sprites/lizard/lizard_f_idle_anim_f1.png" id="5_idle1"]
 [ext_resource type="Texture2D" uid="uid://cly7epry8qkjp" path="res://assets/sprites/lizard/lizard_f_idle_anim_f2.png" id="6_idle2"]

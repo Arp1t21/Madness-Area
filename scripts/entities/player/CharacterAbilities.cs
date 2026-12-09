@@ -44,8 +44,13 @@ public abstract class CharacterAbilitySet
 		Vector2 mousePos = Player.GetGlobalMousePosition();
 		Vector2 dir = (mousePos - Player.GlobalPosition).Normalized();
 		if (dir == Vector2.Zero) dir = Vector2.Right;
-		float damage = (Player.FireballBaseDamage + (Player.Ability1Level - 1) * Player.FireballDamagePerLevel) * Player.WeaponDamageMultiplier * Player.Ability1DamageMultiplier;
-		float explosionRadius = 45.0f * Mathf.Clamp(Player.Ability1RadiusMultiplier, 1.0f, 2.5f);
+		float damage = GameLogic.CalculateAbility1Damage(
+			Player.Ability1Level,
+			Player.FireballBaseDamage,
+			Player.FireballDamagePerLevel,
+			Player.WeaponDamageMultiplier,
+			Player.Ability1DamageMultiplier);
+		float explosionRadius = GameLogic.CalculateAbility1Radius(Player.Ability1RadiusMultiplier);
 
 		if (Player.IsCoopSession)
 		{
@@ -90,10 +95,13 @@ public abstract class CharacterAbilitySet
 		Vector2 dashDir = moveDir.Normalized();
 		Player.SetDashVelocity(dashDir * 228.0f);
 
-		float shieldDuration = 2.5f + (Player.Ability2Level - 1) * 0.7f;
-		float pulseDamage = (4.0f + Player.Ability2Level * 3.0f) * Player.WeaponDamageMultiplier * Player.Ability2DamageMultiplier;
+		float shieldDuration = GameLogic.CalculateAbility2Duration(Player.Ability2Level);
+		float pulseDamage = GameLogic.CalculateAbility2PulseDamage(
+			Player.Ability2Level,
+			Player.WeaponDamageMultiplier,
+			Player.Ability2DamageMultiplier);
 		bool hasFrostAegis = Player.HasRelic(GameLogic.RelicFrostAegis);
-		float effectiveRadius = 52.0f * Mathf.Clamp(Player.Ability2RadiusMultiplier, 1.0f, 2.5f) * (hasFrostAegis ? 1.25f : 1.0f);
+		float effectiveRadius = GameLogic.CalculateAbility2Radius(Player.Ability2RadiusMultiplier, hasFrostAegis);
 
 		if (Player.IsCoopSession)
 		{
@@ -114,9 +122,11 @@ public abstract class CharacterAbilitySet
 		var tree = Player.GetTree();
 		if (tree != null)
 		{
-			foreach (Node node in tree.GetNodesInGroup("Enemies"))
+			var aliveEnemies = Enemy.GetCachedAliveEnemies(tree);
+			for (int i = 0; i < aliveEnemies.Count; i++)
 			{
-				if (node is Enemy enemy && GodotObject.IsInstanceValid(enemy) && enemy.CurrentHealth > 0)
+				Enemy enemy = aliveEnemies[i];
+				if (GodotObject.IsInstanceValid(enemy) && enemy.CurrentHealth > 0)
 				{
 					if (castPos.DistanceTo(enemy.GlobalPosition) <= effectiveRadius)
 					{
@@ -141,6 +151,24 @@ public abstract class CharacterAbilitySet
 					}
 				}
 			}
+
+			if (isServerAuthority)
+			{
+				foreach (Node node in tree.GetNodesInGroup("ArenaBombs"))
+				{
+					if (node is ExplosiveBomb bomb && GodotObject.IsInstanceValid(bomb) && castPos.DistanceTo(bomb.GlobalPosition) <= effectiveRadius)
+					{
+						bomb.TriggerByWeaponHit();
+					}
+				}
+				foreach (Node node in tree.GetNodesInGroup("Mimics"))
+				{
+					if (node is MimicChest mimic && GodotObject.IsInstanceValid(mimic) && castPos.DistanceTo(mimic.GlobalPosition) <= effectiveRadius)
+					{
+						mimic.WakeUp(pulseDamage);
+					}
+				}
+			}
 		}
 
 		if (BuffSound != null)
@@ -153,9 +181,9 @@ public abstract class CharacterAbilitySet
 
 	public virtual float ApplyPassiveAndActiveDefense(float incomingDamage, ref float knockForce)
 	{
-		if (Player.Ability2Level > 0)
+		float shieldRes = GameLogic.CalculateAbility2PassiveReduction(Player.Ability2Level);
+		if (shieldRes > 0.0f)
 		{
-			float shieldRes = 0.05f + (Player.Ability2Level - 1) * 0.05f;
 			incomingDamage *= (1.0f - shieldRes);
 		}
 
@@ -348,7 +376,8 @@ public class BerserkerAbilitySet : CharacterAbilitySet
 			? Player.WeaponSlots[slotIdx]
 			: null;
 		WeaponData weapon = activeSlot?.CurrentWeapon;
-		if (weapon == null) return;
+		Node host = Player?.GetParent();
+		if (weapon == null || host == null || !GodotObject.IsInstanceValid(host)) return;
 
 		_isBoomerangInFlight = true;
 		if (activeSlot != null)
@@ -382,7 +411,7 @@ public class BerserkerAbilitySet : CharacterAbilitySet
 				}
 			});
 
-		Player.GetParent()?.AddChild(boomerang);
+		host.AddChild(boomerang);
 	}
 
 	public override void DrawSpecialAttackIndicator(Player player)

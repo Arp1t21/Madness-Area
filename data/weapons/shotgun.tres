@@ -12,6 +12,7 @@ script = ExtResource("1_7nkeh")
 WeaponName = "Shotgun"
 Damage = 3
 AttackCooldown = 1.4
+AttackRange = 135.0
 KnockbackForce = 1.5
 Recoil = 3.0
 ManaCost = 6.0

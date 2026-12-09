@@ -3,7 +3,7 @@
 [ext_resource type="Script" uid="uid://qq8kn6suh237" path="res://scripts/entities/enemy/OrcWarrior.cs" id="1_kjxyq"]
 [ext_resource type="Resource" uid="uid://dki2orpjrm7iu" path="res://data/enemies/orc_warrior.tres" id="2_config"]
 [ext_resource type="SpriteFrames" uid="uid://cmpvk1ej7lclr" path="res://assets/sprites/orc_warrior/orc_warrior_animation.tres" id="2_ub2s3"]
-[ext_resource type="Resource" uid="uid://cfo6n8hy8q0ow" path="res://data/waepons/enemies/orc_melee.tres" id="3_81uf0"]
+[ext_resource type="Resource" uid="uid://cfo6n8hy8q0ow" path="res://data/weapons/enemies/orc_melee.tres" id="3_81uf0"]
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_ub2s3"]
 size = Vector2(10, 17)

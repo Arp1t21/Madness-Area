@@ -101,7 +101,7 @@ public partial class ExplosiveBomb : Node2D, IInteractable
 
 		_hitArea = new Area2D
 		{
-			CollisionLayer = 0,
+			CollisionLayer = 128,
 			CollisionMask = 4
 		};
 		var hitShape = new CollisionShape2D

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 internal static class Program
 {
@@ -33,33 +35,50 @@ internal static class Program
 		}
 	}
 
+	private static void RunSuite(string suiteName, Action suite)
+	{
+		try
+		{
+			suite();
+		}
+		catch (Exception ex)
+		{
+			_failed++;
+			Console.Error.WriteLine($"FAIL [{suiteName}]: Unhandled exception: {ex}");
+		}
+	}
+
 	private static int Main()
 	{
-		Test_ResolveCharacterDataPath();
-		Test_CalculateWaveEnemyCount();
-		Test_CalculateWaveSpawnInterval();
-		Test_AbilityLevelCaps();
-		Test_CalculateAmbientLight();
-		Test_FormatWeaponList();
-		Test_AssignKeyBind();
-		Test_SaveModelsSerializationAndLegacyCompat();
-		Test_SaveDataAbilityMultipliers();
-		Test_WeaponUpgradeReplayAndBaseStatRefresh();
-		Test_ComputeHorizontalWallSide();
-		Test_StatusAndBladeSynergies();
-		Test_RelicDraftAndMilestoneFloors();
-		Test_MadnessUnlockAndScaling();
-		Test_FloorEventRolling();
-		Test_CoopScalingAndRevive();
-		Test_Enemy5FloorScalingAndLowHpDanger();
-		Test_SpikeRatiosAndSpikeEvent();
-		Test_RealTimeMoveSpeedCalculation();
-		Test_TresResourcePropertyParsing();
-		Test_PitchBlackAmbientLight();
-		Test_ShopOfferCostOverflowProtection();
-		Test_RelicDraftEdgeCasesAndMadnessContinuity();
-		Test_EnemyAttackDamageResolution();
-		Test_MinimapAndTabFormattingHelpers();
+		RunSuite(nameof(Test_ResolveCharacterDataPath), Test_ResolveCharacterDataPath);
+		RunSuite(nameof(Test_CalculateWaveEnemyCount), Test_CalculateWaveEnemyCount);
+		RunSuite(nameof(Test_CalculateWaveSpawnInterval), Test_CalculateWaveSpawnInterval);
+		RunSuite(nameof(Test_AbilityLevelCaps), Test_AbilityLevelCaps);
+		RunSuite(nameof(Test_CalculateAmbientLight), Test_CalculateAmbientLight);
+		RunSuite(nameof(Test_FormatWeaponList), Test_FormatWeaponList);
+		RunSuite(nameof(Test_AssignKeyBind), Test_AssignKeyBind);
+		RunSuite(nameof(Test_SaveModelsSerializationAndLegacyCompat), Test_SaveModelsSerializationAndLegacyCompat);
+		RunSuite(nameof(Test_SaveDataAbilityMultipliers), Test_SaveDataAbilityMultipliers);
+		RunSuite(nameof(Test_WeaponUpgradeReplayAndBaseStatRefresh), Test_WeaponUpgradeReplayAndBaseStatRefresh);
+		RunSuite(nameof(Test_ComputeHorizontalWallSide), Test_ComputeHorizontalWallSide);
+		RunSuite(nameof(Test_StatusAndBladeSynergies), Test_StatusAndBladeSynergies);
+		RunSuite(nameof(Test_RelicDraftAndMilestoneFloors), Test_RelicDraftAndMilestoneFloors);
+		RunSuite(nameof(Test_MadnessUnlockAndScaling), Test_MadnessUnlockAndScaling);
+		RunSuite(nameof(Test_FloorEventRolling), Test_FloorEventRolling);
+		RunSuite(nameof(Test_CoopScalingAndRevive), Test_CoopScalingAndRevive);
+		RunSuite(nameof(Test_Enemy5FloorScalingAndLowHpDanger), Test_Enemy5FloorScalingAndLowHpDanger);
+		RunSuite(nameof(Test_SpikeRatiosAndSpikeEvent), Test_SpikeRatiosAndSpikeEvent);
+		RunSuite(nameof(Test_RealTimeMoveSpeedCalculation), Test_RealTimeMoveSpeedCalculation);
+		RunSuite(nameof(Test_TresResourcePropertyParsing), Test_TresResourcePropertyParsing);
+		RunSuite(nameof(Test_PitchBlackAmbientLight), Test_PitchBlackAmbientLight);
+		RunSuite(nameof(Test_ShopOfferCostOverflowProtection), Test_ShopOfferCostOverflowProtection);
+		RunSuite(nameof(Test_RelicDraftEdgeCasesAndMadnessContinuity), Test_RelicDraftEdgeCasesAndMadnessContinuity);
+		RunSuite(nameof(Test_EnemyAttackDamageResolution), Test_EnemyAttackDamageResolution);
+		RunSuite(nameof(Test_MinimapAndTabFormattingHelpers), Test_MinimapAndTabFormattingHelpers);
+		RunSuite(nameof(Test_WeaponPathNormalization), Test_WeaponPathNormalization);
+		RunSuite(nameof(Test_ResolveLoadedKeyBindsNoCollisions), Test_ResolveLoadedKeyBindsNoCollisions);
+		RunSuite(nameof(Test_CanonicalAbilityFormulasAndWeaponFlipHysteresis), Test_CanonicalAbilityFormulasAndWeaponFlipHysteresis);
+		RunSuite(nameof(Test_RepositoryAssetPathsAndTresIntegrity), Test_RepositoryAssetPathsAndTresIntegrity);
 
 		Console.WriteLine($"Unit tests finished: {_passed} passed, {_failed} failed.");
 		return _failed == 0 ? 0 : 1;
@@ -127,8 +146,8 @@ internal static class Program
 		AssertEqual("NONE", GameLogic.FormatWeaponList(Array.Empty<string>()), "Empty weapon list");
 		AssertEqual("NONE", GameLogic.FormatWeaponList(new[] { "", "   " }), "Whitespace slots");
 		AssertEqual(
-			"BATTLE_AXE, REVOLVER",
-			GameLogic.FormatWeaponList(new[] { "res://data/waepons/battle_axe.tres", "", "res://data/waepons/revolver.tres" }),
+			"DOUBLE_AXE, REVOLVER",
+			GameLogic.FormatWeaponList(new[] { "res://data/weapons/double_axe.tres", "", "res://data/weapons/revolver.tres" }),
 			"Mixed slots with empty gap");
 	}
 
@@ -181,7 +200,7 @@ internal static class Program
 			SkillPoints = 2,
 			Ability1Level = 3,
 			Ability2Level = 4,
-			WeaponResourcePaths = new List<string> { "res://data/waepons/shotgun.tres", "" },
+			WeaponResourcePaths = new List<string> { "res://data/weapons/shotgun.tres", "" },
 			WeaponSlotCustomStats = new List<SavedWeaponStats>
 			{
 				new SavedWeaponStats
@@ -776,5 +795,191 @@ MaxHealth = 9999.0
 		AssertEqual("Total (x2): +0.5 HP/s", GameLogic.FormatStackedShopBonusSummary("STAT_HP_REGEN", 2), "Ring of Regen x2 summary");
 		AssertEqual("Total (x10): +220% DMG, +150% Rad [Q]", GameLogic.FormatStackedShopBonusSummary("ABILITY_1_POWER", 10), "Grimoire of Flame radius caps at +150%");
 		AssertEqual("", GameLogic.FormatStackedShopBonusSummary("STAT_MAX_HP", 0), "Zero stacks returns empty");
+	}
+
+	private static void Test_WeaponPathNormalization()
+	{
+		string legacyPrefix = "res://data/" + "waepons/";
+		AssertEqual("", GameLogic.NormalizeWeaponResourcePath(null), "Null weapon path normalizes to empty");
+		AssertEqual("", GameLogic.NormalizeWeaponResourcePath("   "), "Whitespace weapon path normalizes to empty");
+		AssertEqual(
+			"res://data/weapons/shotgun.tres",
+			GameLogic.NormalizeWeaponResourcePath(legacyPrefix + "shotgun.tres"),
+			"Legacy waepons path migrates to weapons");
+		AssertEqual(
+			"res://data/weapons/enemies/archer_bow.tres",
+			GameLogic.NormalizeWeaponResourcePath("RES://DATA/WAEPONS\\enemies\\archer_bow.tres"),
+			"Case-insensitive + backslash legacy path migrates cleanly");
+		AssertEqual(
+			"res://data/weapons/revolver.tres",
+			GameLogic.NormalizeWeaponResourcePath("res://data/weapons/revolver.tres"),
+			"Modern weapons path remains unchanged");
+	}
+
+	private static void Test_ResolveLoadedKeyBindsNoCollisions()
+	{
+		var order = new List<string> { "move_left", "move_right", "move_up", "move_down", "interact", "reload", "ability_1", "ability_2" };
+		var defaults = new Dictionary<string, int>
+		{
+			["move_left"] = 65,  // A
+			["move_right"] = 68, // D
+			["move_up"] = 87,    // W
+			["move_down"] = 83,  // S
+			["interact"] = 69,   // E
+			["reload"] = 82,     // R
+			["ability_1"] = 81,  // Q
+			["ability_2"] = 86   // V
+		};
+		var reserved = new HashSet<int> { 49, 50, 51, 9, 27 }; // 1, 2, 3, Tab, Esc
+
+		// Regression case: move_left was rebound to E (69), while interact was missing or also stored as E (69),
+		// and reload tried to claim reserved key 1 (49).
+		var loaded = new Dictionary<string, int>
+		{
+			["move_left"] = 69, // claims E!
+			["interact"] = 69,  // duplicate E!
+			["reload"] = 49     // reserved!
+		};
+
+		var resolved = GameLogic.ResolveLoadedKeyBinds(order, defaults, loaded, reserved, 0);
+		AssertEqual(8, resolved.Count, "All 8 actions resolved");
+		AssertEqual(69, resolved["move_left"], "move_left keeps custom key E");
+		AssertEqual(65, resolved["interact"], "interact receives freed spare default key A instead of colliding on E");
+		AssertEqual(82, resolved["reload"], "reload rejects reserved key and falls back to default R");
+
+		var seen = new HashSet<int>();
+		foreach (var kv in resolved)
+		{
+			Assert(kv.Value != 0, $"Action {kv.Key} should have a non-zero key");
+			Assert(!reserved.Contains(kv.Value), $"Action {kv.Key} must not receive reserved key");
+			Assert(seen.Add(kv.Value), $"Duplicate key {kv.Value} assigned to {kv.Key}");
+		}
+	}
+
+	private static void Test_CanonicalAbilityFormulasAndWeaponFlipHysteresis()
+	{
+		Assert(MathF.Abs(GameLogic.CalculateAbility1Damage(1, 20f, 6f, 1.5f, 1.2f) - 36.0f) < 0.001f, "Ability 1 Lv1 damage");
+		Assert(MathF.Abs(GameLogic.CalculateAbility1Damage(4, 20f, 6f, 1.0f, 1.0f) - 38.0f) < 0.001f, "Ability 1 Lv4 damage");
+		Assert(MathF.Abs(GameLogic.CalculateAbility1Radius(3.0f) - 112.5f) < 0.001f, "Ability 1 radius clamps multiplier at 2.5x");
+
+		Assert(MathF.Abs(GameLogic.CalculateAbility2PassiveReduction(0)) < 0.0001f, "Ability 2 Lv0 has 0% passive reduction");
+		Assert(MathF.Abs(GameLogic.CalculateAbility2PassiveReduction(4) - 0.20f) < 0.0001f, "Ability 2 Lv4 has 20% passive reduction");
+		Assert(MathF.Abs(GameLogic.CalculateAbility2Duration(3) - 3.9f) < 0.001f, "Ability 2 Lv3 duration is 3.9s");
+		Assert(MathF.Abs(GameLogic.CalculateAbility2PulseDamage(2, 1.5f, 1.0f) - 15.0f) < 0.001f, "Ability 2 Lv2 pulse damage");
+		Assert(MathF.Abs(GameLogic.CalculateAbility2Radius(1.0f, false) - 52.0f) < 0.001f, "Ability 2 base radius 52");
+		Assert(MathF.Abs(GameLogic.CalculateAbility2Radius(1.0f, true) - 65.0f) < 0.001f, "Ability 2 Frost Aegis radius 65");
+
+		float rad30 = 30.0f * (MathF.PI / 180.0f);
+		float rad90 = 90.0f * (MathF.PI / 180.0f);
+		float rad135 = 135.0f * (MathF.PI / 180.0f);
+		AssertEqual(false, GameLogic.ResolveWeaponFlipH(rad30, true), "Angle < 80 deg flips right");
+		AssertEqual(true, GameLogic.ResolveWeaponFlipH(rad135, false), "Angle > 100 deg flips left");
+		AssertEqual(true, GameLogic.ResolveWeaponFlipH(rad90, true), "Deadband 80..100 deg preserves left flip");
+		AssertEqual(false, GameLogic.ResolveWeaponFlipH(-rad90, false), "Deadband -90 deg preserves right flip");
+
+		var defaultSave = new SaveData();
+		AssertEqual(2, defaultSave.SaveVersion, "Default SaveData version is 2");
+	}
+
+	private static string FindRepoRoot()
+	{
+		string dir = AppContext.BaseDirectory;
+		while (!string.IsNullOrEmpty(dir))
+		{
+			if (File.Exists(Path.Combine(dir, "project.godot")) && Directory.Exists(Path.Combine(dir, "data")))
+			{
+				return dir;
+			}
+			dir = Directory.GetParent(dir)?.FullName;
+		}
+		string cwd = Directory.GetCurrentDirectory();
+		while (!string.IsNullOrEmpty(cwd))
+		{
+			if (File.Exists(Path.Combine(cwd, "project.godot")) && Directory.Exists(Path.Combine(cwd, "data")))
+			{
+				return cwd;
+			}
+			cwd = Directory.GetParent(cwd)?.FullName;
+		}
+		return null;
+	}
+
+	private static bool ExistsWithExactCase(string rootDir, string relativeSlashPath)
+	{
+		string current = rootDir;
+		string[] parts = relativeSlashPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+		foreach (string part in parts)
+		{
+			if (!Directory.Exists(current)) return false;
+			string matched = null;
+			foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+			{
+				string name = Path.GetFileName(entry);
+				if (string.Equals(name, part, StringComparison.Ordinal))
+				{
+					matched = entry;
+					break;
+				}
+			}
+			if (matched == null) return false;
+			current = matched;
+		}
+		return File.Exists(current) || Directory.Exists(current);
+	}
+
+	private static void Test_RepositoryAssetPathsAndTresIntegrity()
+	{
+		string repoRoot = FindRepoRoot();
+		Assert(!string.IsNullOrEmpty(repoRoot), "Located project.godot repository root");
+		if (string.IsNullOrEmpty(repoRoot)) return;
+
+		// 1. Parse all data/**/*.tres files and verify firearm AttackRange fixes
+		string dataDir = Path.Combine(repoRoot, "data");
+		string[] tresFiles = Directory.GetFiles(dataDir, "*.tres", SearchOption.AllDirectories);
+		Assert(tresFiles.Length >= 25, $"Expected >= 25 .tres files under data/, found {tresFiles.Length}");
+		foreach (string tf in tresFiles)
+		{
+			string content = File.ReadAllText(tf);
+			var props = GameLogic.ParseTresResourceProperties(content);
+			string fileName = Path.GetFileName(tf);
+			if (fileName == "revolver.tres" || fileName == "auto_rifle.tres" || fileName == "shotgun.tres")
+			{
+				Assert(props.TryGetValue("AttackRange", out string rawRange) &&
+					   GameLogic.TryParseTresFloat(rawRange, out float rangeVal) &&
+					   rangeVal > 120.0f,
+					$"Firearm {fileName} must define explicit AttackRange > 120");
+			}
+		}
+
+		// 2. Verify every quoted "res://..." asset path across .cs, .tscn, .tres exists on disk with exact case
+		var resRegex = new Regex(@"""(res://[A-Za-z0-9_./\-\s]+?\.(?:tres|tscn|cs|gdshader|png|mp3|wav|ttf|TTF|otf))""", RegexOptions.Compiled);
+		string[] extensions = { "*.cs", "*.tscn", "*.tres" };
+		int checkedRefs = 0;
+		foreach (string ext in extensions)
+		{
+			foreach (string file in Directory.GetFiles(repoRoot, ext, SearchOption.AllDirectories))
+			{
+				string relFile = Path.GetRelativePath(repoRoot, file).Replace('\\', '/');
+				if (relFile.StartsWith(".godot/", StringComparison.OrdinalIgnoreCase) ||
+					relFile.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ||
+					relFile.StartsWith("obj/", StringComparison.OrdinalIgnoreCase) ||
+					relFile.Contains("/bin/", StringComparison.OrdinalIgnoreCase) ||
+					relFile.Contains("/obj/", StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+
+				string text = File.ReadAllText(file);
+				foreach (Match m in resRegex.Matches(text))
+				{
+					string resPath = m.Groups[1].Value;
+					string relRes = resPath.Substring("res://".Length);
+					bool exactOk = ExistsWithExactCase(repoRoot, relRes);
+					Assert(exactOk, $"Broken or wrong-case res:// reference '{resPath}' in {relFile}");
+					checkedRefs++;
+				}
+			}
+		}
+		Assert(checkedRefs >= 400, $"Expected >= 400 verified res:// references, checked {checkedRefs}");
 	}
 }

@@ -70,7 +70,7 @@ public partial class MimicChest : Node2D, IInteractable
 
 		var hitArea = new Area2D
 		{
-			CollisionLayer = 0,
+			CollisionLayer = 128,
 			CollisionMask = 4
 		};
 		hitArea.AddChild(new CollisionShape2D
@@ -136,34 +136,36 @@ public partial class MimicChest : Node2D, IInteractable
 		WakeUp();
 	}
 
-	public void WakeUp()
+	private float _pendingWakeDamage = 0.0f;
+
+	public void WakeUp(float initialDamage = 0.0f)
 	{
 		if (_woken) return;
+		_pendingWakeDamage = Mathf.Max(0.0f, initialDamage);
 		UnregisterFromLocalPlayer();
 		if (IsCoopSession)
 		{
 			if (!IsServerAuthority) return;
 			_woken = true;
-			int netId = NetworkManager.Instance != null ? NetworkManager.Instance.AllocateEntityNetId() : 0;
-			Rpc(nameof(RpcWakeMimic), netId);
+			Rpc(nameof(RpcWakeMimicVisuals));
 			return;
 		}
 
 		_woken = true;
-		RunWakeUpSequenceAsync(0);
+		RunWakeUpSequenceAsync();
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RpcWakeMimic(int netId)
+	private void RpcWakeMimicVisuals()
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (IsCoopSession && sender != 0 && sender != 1) return;
 		_woken = true;
 		UnregisterFromLocalPlayer();
-		RunWakeUpSequenceAsync(netId);
+		RunWakeUpSequenceAsync();
 	}
 
-	private async void RunWakeUpSequenceAsync(int netId)
+	private async void RunWakeUpSequenceAsync()
 	{
 		if (_promptLabel != null) _promptLabel.Visible = false;
 
@@ -190,16 +192,49 @@ public partial class MimicChest : Node2D, IInteractable
 		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
 		if (level != null && GodotObject.IsInstanceValid(level) && level.FloorGenerationId != floorGenId) return;
 
-		var mimic = new MimicEnemy(LevelIndex);
+		if (IsCoopSession)
+		{
+			if (IsServerAuthority)
+			{
+				int netId = NetworkManager.Instance != null ? NetworkManager.Instance.AllocateEntityNetId() : 0;
+				Rpc(nameof(RpcSpawnAwakenedMimic), netId, GlobalPosition, LevelIndex);
+			}
+			return;
+		}
+
+		SpawnMimicEnemyNode(0, GlobalPosition, LevelIndex, applyInitialDamage: true);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSpawnAwakenedMimic(int netId, Vector2 spawnPos, int floorIdx)
+	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
+		SpawnMimicEnemyNode(netId, spawnPos, floorIdx, applyInitialDamage: IsServerAuthority);
+	}
+
+	private void SpawnMimicEnemyNode(int netId, Vector2 spawnPos, int floorIdx, bool applyInitialDamage)
+	{
+		Node host = GetParent();
+		var mimic = new MimicEnemy(floorIdx);
 		if (netId > 0)
 		{
 			mimic.NetId = netId;
 			mimic.Name = $"Enemy_{netId}";
 		}
-		mimic.GlobalPosition = GlobalPosition;
+		mimic.GlobalPosition = spawnPos;
 		if (host != null && GodotObject.IsInstanceValid(host) && !host.IsQueuedForDeletion())
 		{
 			host.AddChild(mimic);
+			if (IsServerAuthority)
+			{
+				var waveMgr = GetTree()?.GetFirstNodeInGroup("WaveManager") as WaveManager;
+				waveMgr?.RegisterExtraActiveEnemy(mimic);
+				if (applyInitialDamage && _pendingWakeDamage > 0.01f)
+				{
+					mimic.TakeDamage(_pendingWakeDamage, spawnPos, 3.0f, false, false, NetworkManager.GetNearestAlivePlayer(GetTree(), spawnPos));
+				}
+			}
 		}
 
 		QueueFree();
@@ -229,8 +264,8 @@ public partial class MimicEnemy : Enemy
 	public MimicEnemy(int floorIndex)
 	{
 		_spawnFloor = Math.Max(1, floorIndex);
-		CollisionLayer = 1;
-		CollisionMask = 1;
+		CollisionLayer = 64;
+		CollisionMask = 1 | 32 | 64;
 	}
 
 	protected override Color WarningLabelColor => new Color(1.0f, 0.28f, 0.35f);
@@ -253,8 +288,8 @@ public partial class MimicEnemy : Enemy
 			DamageNumberColor = new Color(1.0f, 0.85f, 0.25f),
 			FlashColor = new Color(1.0f, 0.3f, 0.25f)
 		};
-		AttackConfig = GameDataRegistry.LoadFreshWeapon("res://data/waepons/enemies/orc_melee.tres")
-			?? GD.Load<WeaponData>("res://data/waepons/enemies/orc_melee.tres");
+		AttackConfig = GameDataRegistry.LoadFreshWeapon("res://data/weapons/enemies/orc_melee.tres")
+			?? GD.Load<WeaponData>("res://data/weapons/enemies/orc_melee.tres");
 
 		var sheet = GD.Load<Texture2D>("res://assets/objects/0x72_DungeonTilesetII_v1.7.png");
 		var frames = new SpriteFrames();
@@ -342,12 +377,12 @@ public partial class MimicEnemy : Enemy
 			var level = GetTree()?.GetFirstNodeInGroup("Level") as Level;
 			string[] mimicWeapons = new[]
 			{
-				"res://data/waepons/laser_cannon.tres",
-				"res://data/waepons/katana.tres",
-				"res://data/waepons/shotgun.tres",
-				"res://data/waepons/auto_rifle.tres",
-				"res://data/waepons/greatsword.tres",
-				"res://data/waepons/magic_staff.tres"
+				"res://data/weapons/laser_cannon.tres",
+				"res://data/weapons/katana.tres",
+				"res://data/weapons/shotgun.tres",
+				"res://data/weapons/auto_rifle.tres",
+				"res://data/weapons/greatsword.tres",
+				"res://data/weapons/magic_staff.tres"
 			};
 			string pickedWeapon = mimicWeapons[GD.Randi() % mimicWeapons.Length];
 			level?.SpawnWeaponPickupAt(dropPos, pickedWeapon);

@@ -26,6 +26,7 @@ public class SavedWeaponStats
 
 public class SaveData
 {
+	public int SaveVersion { get; set; } = 2;
 	public string SlotId { get; set; } = "1";
 	public string CharacterName { get; set; } = "Knight";
 	public int CurrentLevelIndex { get; set; } = 1;

@@ -56,6 +56,7 @@ public partial class AbilitySlotUI : Control
 
 	private int _lastLevel = -1;
 	private bool _lastUpgradeVisible = false;
+	private float _lastUpgradeBob = -999.0f;
 
 	public void UpdateState()
 	{
@@ -95,8 +96,12 @@ public partial class AbilitySlotUI : Control
 		if (_upgradeButton.Visible)
 		{
 			float bob = Mathf.Sin(Time.GetTicksMsec() * 0.008f) * 1.8f;
-			_upgradeButton.Position = new Vector2((SlotSize - 40.0f) * 0.5f, -26.0f + bob);
-			_upgradeButton.QueueRedraw();
+			if (Mathf.Abs(bob - _lastUpgradeBob) >= 0.16f)
+			{
+				_lastUpgradeBob = bob;
+				_upgradeButton.Position = new Vector2((SlotSize - 40.0f) * 0.5f, -26.0f + bob);
+				_upgradeButton.QueueRedraw();
+			}
 		}
 	}
 
@@ -117,9 +122,13 @@ public partial class AbilitySlotUI : Control
 
 		if (_abilityId == 1)
 		{
-			int curLvl = Mathf.Max(1, lvl);
-			float dmg = (player.FireballBaseDamage + (curLvl - 1) * player.FireballDamagePerLevel) * player.WeaponDamageMultiplier * player.Ability1DamageMultiplier;
-			float radius = 45.0f * Mathf.Clamp(player.Ability1RadiusMultiplier, 1.0f, 2.5f);
+			float dmg = GameLogic.CalculateAbility1Damage(
+				lvl,
+				player.FireballBaseDamage,
+				player.FireballDamagePerLevel,
+				player.WeaponDamageMultiplier,
+				player.Ability1DamageMultiplier);
+			float radius = GameLogic.CalculateAbility1Radius(player.Ability1RadiusMultiplier);
 			float cd = player.GetAbility1CooldownMax();
 			float mp = player.CharacterAbilities?.Ability1ManaCost ?? 20.0f;
 			string name = (player.CharacterAbilities?.Ability1Name ?? "FIREBALL").ToUpperInvariant();
@@ -134,10 +143,10 @@ public partial class AbilitySlotUI : Control
 		else
 		{
 			int curLvl = Mathf.Max(1, lvl);
-			int pasRes = 5 + (curLvl - 1) * 5;
-			float dur = 2.5f + (curLvl - 1) * 0.7f;
-			float pulse = (4.0f + curLvl * 3.0f) * player.WeaponDamageMultiplier * player.Ability2DamageMultiplier;
-			float radius = 52.0f * Mathf.Clamp(player.Ability2RadiusMultiplier, 1.0f, 2.5f) * (player.HasRelic(GameLogic.RelicFrostAegis) ? 1.25f : 1.0f);
+			int pasRes = Mathf.RoundToInt(GameLogic.CalculateAbility2PassiveReduction(curLvl) * 100.0f);
+			float dur = GameLogic.CalculateAbility2Duration(lvl);
+			float pulse = GameLogic.CalculateAbility2PulseDamage(lvl, player.WeaponDamageMultiplier, player.Ability2DamageMultiplier);
+			float radius = GameLogic.CalculateAbility2Radius(player.Ability2RadiusMultiplier, player.HasRelic(GameLogic.RelicFrostAegis));
 			float cd = player.GetAbility2CooldownMax();
 			float mp = player.CharacterAbilities?.Ability2ManaCost ?? 15.0f;
 			string name = (player.CharacterAbilities?.Ability2Name ?? "AEGIS DASH").ToUpperInvariant();
@@ -208,7 +217,9 @@ public partial class AbilityCircle : Control
 		ShieldOuterPts[0], ShieldOuterPts[1], ShieldOuterPts[2], ShieldOuterPts[3], ShieldOuterPts[4], ShieldOuterPts[5], ShieldOuterPts[0]
 	};
 
-	private readonly List<Vector2> _cdVertices = new List<Vector2>(28);
+	private const int CdPolySegments = 16;
+	private readonly Vector2[] _cdPolyFixed = new Vector2[CdPolySegments + 2];
+	private readonly Vector2[] _cdTriFixed = new Vector2[3];
 
 	private static Vector2[] BuildScaledPoly(Vector2[] raw)
 	{
@@ -322,26 +333,25 @@ public partial class AbilityCircle : Control
 			else
 			{
 				float angle = (cooldown / maxCooldown) * Mathf.Tau;
-				int segments = 24;
-				_cdVertices.Clear();
-				_cdVertices.Add(center);
-
 				float startAngle = -Mathf.Pi / 2.0f;
-				Vector2 prev = center;
-				for (int i = 0; i <= segments; i++)
+				Color wedgeCol = new Color(0.02f, 0.02f, 0.05f, 0.72f);
+				if (angle >= 0.12f)
 				{
-					float currentAngle = startAngle + angle * (i / (float)segments);
-					Vector2 vertex = center + new Vector2(Mathf.Cos(currentAngle), Mathf.Sin(currentAngle)) * radius;
-					if (i == 0 || prev.DistanceSquaredTo(vertex) >= 0.25f)
+					_cdPolyFixed[0] = center;
+					for (int i = 0; i <= CdPolySegments; i++)
 					{
-						_cdVertices.Add(vertex);
-						prev = vertex;
+						float currentAngle = startAngle + angle * (i / (float)CdPolySegments);
+						_cdPolyFixed[i + 1] = center + new Vector2(Mathf.Cos(currentAngle), Mathf.Sin(currentAngle)) * radius;
 					}
+					DrawColoredPolygon(_cdPolyFixed, wedgeCol);
 				}
-
-				if (_cdVertices.Count >= 3)
+				else if (angle >= 0.015f)
 				{
-					DrawColoredPolygon(_cdVertices.ToArray(), new Color(0.02f, 0.02f, 0.05f, 0.72f));
+					_cdTriFixed[0] = center;
+					_cdTriFixed[1] = center + new Vector2(Mathf.Cos(startAngle), Mathf.Sin(startAngle)) * radius;
+					float endAng = startAngle + angle;
+					_cdTriFixed[2] = center + new Vector2(Mathf.Cos(endAng), Mathf.Sin(endAng)) * radius;
+					DrawColoredPolygon(_cdTriFixed, wedgeCol);
 				}
 			}
 

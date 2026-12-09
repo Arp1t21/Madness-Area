@@ -3,7 +3,6 @@
 /android/
 .mono/
 data_*
-export_presets.cfg
 
 # .NET / IDEs / OS clutter
 bin/

@@ -23,13 +23,33 @@ public partial class DeathScreen : CanvasLayer
 
 	private bool _introCanSkip = false;
 	private bool _introSkipped = false;
+	private Panel _heroPedestal;
+	private TextureRect _crimsonGlow;
+	private ColorRect _plinth;
+	private AnimatedSprite2D _heroSprite;
+	private Panel _statsCard;
+	private VBoxContainer _statsVBox;
+	private Button _backBtn;
+
+	public override void _ExitTree()
+	{
+		var vp = GetViewport();
+		if (vp != null)
+		{
+			vp.SizeChanged -= LayoutStatsSummary;
+		}
+	}
 
 	public override void _Input(InputEvent @event)
 	{
 		if (_introCanSkip && !_introSkipped)
 		{
 			if ((@event is InputEventKey k && k.Pressed && !k.Echo) ||
-				(@event is InputEventMouseButton mb && mb.Pressed))
+				(@event is InputEventMouseButton mb && mb.Pressed &&
+				 mb.ButtonIndex != MouseButton.WheelUp &&
+				 mb.ButtonIndex != MouseButton.WheelDown &&
+				 mb.ButtonIndex != MouseButton.WheelLeft &&
+				 mb.ButtonIndex != MouseButton.WheelRight))
 			{
 				_introSkipped = true;
 				GetViewport().SetInputAsHandled();
@@ -48,13 +68,12 @@ public partial class DeathScreen : CanvasLayer
 		Name = "DeathScreen";
 		AddToGroup("ModalUI");
 		ProcessMode = ProcessModeEnum.Always;
-		Layer = 25;
+		Layer = 30;
 		SettingsManager.ApplyFontQualityFixes();
 
 		var rootControl = new Control();
 		AddChild(rootControl);
 		rootControl.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-		Vector2 viewSize = GetViewport().GetVisibleRect().Size;
 
 		var blackOverlay = new ColorRect();
 		blackOverlay.Color = new Color(0.02f, 0.01f, 0.015f, 1.0f);
@@ -133,22 +152,23 @@ public partial class DeathScreen : CanvasLayer
 			introBox.QueueFree();
 		}
 		
-		blackOverlay.Color = new Color(0.025f, 0.02f, 0.03f, 0.90f);
+		blackOverlay.Color = new Color(0.025f, 0.015f, 0.025f, 0.94f);
+		Vector2 viewSize = GetViewport().GetVisibleRect().Size;
 
 		// Left Side: Hero Pedestal & Crimson Halo
 		Vector2 heroPos = new Vector2(viewSize.X * 0.23f, viewSize.Y * 0.50f);
-		var heroPedestal = new Panel
+		_heroPedestal = new Panel
 		{
 			Position = heroPos - new Vector2(81, 93),
 			Size = new Vector2(162, 186),
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		heroPedestal.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
+		_heroPedestal.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
 			DungeonVisuals.ObsidianDeep, new Color(0.75f, 0.20f, 0.25f, 0.75f), 2, 5, 10));
-		DungeonVisuals.AttachFrameAccent(heroPedestal, DungeonVisuals.Crimson, 5);
-		rootControl.AddChild(heroPedestal);
+		DungeonVisuals.AttachFrameAccent(_heroPedestal, DungeonVisuals.Crimson, 5);
+		rootControl.AddChild(_heroPedestal);
 
-		var crimsonGlow = new TextureRect
+		_crimsonGlow = new TextureRect
 		{
 			Texture = GameResourceCache.GetRadialGlowTexture(
 				new Color(0.95f, 0.18f, 0.22f, 0.35f),
@@ -158,58 +178,48 @@ public partial class DeathScreen : CanvasLayer
 			Size = new Vector2(108, 108),
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		rootControl.AddChild(crimsonGlow);
-
-		// Opaque dark obsidian backdrop behind the summary layout so faded world HUD does not bleed through
-		var statsBackdrop = new ColorRect
-		{
-			Color = new Color(0.025f, 0.015f, 0.025f, 0.94f),
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		statsBackdrop.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-		rootControl.AddChild(statsBackdrop);
-		rootControl.MoveChild(statsBackdrop, 0);
+		rootControl.AddChild(_crimsonGlow);
 
 		// Stone pedestal shelf under the hero sprite
-		var plinth = new ColorRect
+		_plinth = new ColorRect
 		{
 			Color = new Color(0.18f, 0.08f, 0.10f, 0.95f),
 			Position = new Vector2(heroPos.X - 46, heroPos.Y + 46),
 			Size = new Vector2(92, 6),
 			MouseFilter = Control.MouseFilterEnum.Ignore
 		};
-		rootControl.AddChild(plinth);
+		rootControl.AddChild(_plinth);
 
 		if (_charAnimations != null)
 		{
-			var heroSprite = new AnimatedSprite2D();
-			heroSprite.SpriteFrames = _charAnimations;
-			heroSprite.Position = heroPos + new Vector2(0, 4);
-			heroSprite.Scale = new Vector2(5.5f, 5.5f);
-			heroSprite.TextureFilter = CanvasItem.TextureFilterEnum.Nearest;
-			rootControl.AddChild(heroSprite);
-			if (heroSprite.SpriteFrames.HasAnimation("idle"))
+			_heroSprite = new AnimatedSprite2D();
+			_heroSprite.SpriteFrames = _charAnimations;
+			_heroSprite.Position = heroPos + new Vector2(0, 4);
+			_heroSprite.Scale = new Vector2(5.5f, 5.5f);
+			_heroSprite.TextureFilter = CanvasItem.TextureFilterEnum.Nearest;
+			rootControl.AddChild(_heroSprite);
+			if (_heroSprite.SpriteFrames.HasAnimation("idle"))
 			{
-				heroSprite.Play("idle");
+				_heroSprite.Play("idle");
 			}
 		}
 
 		// Right Side: Framed Stats Card
-		var statsCard = new Panel
+		_statsCard = new Panel
 		{
 			Position = new Vector2(viewSize.X * 0.43f, viewSize.Y * 0.12f),
 			Size = new Vector2(viewSize.X * 0.51f, viewSize.Y * 0.62f)
 		};
-		statsCard.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
+		_statsCard.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
 			DungeonVisuals.ObsidianPanel, DungeonVisuals.Crimson.Darkened(0.25f), 2, 5, 10));
-		DungeonVisuals.AttachFrameAccent(statsCard, DungeonVisuals.Crimson, 6);
-		rootControl.AddChild(statsCard);
+		DungeonVisuals.AttachFrameAccent(_statsCard, DungeonVisuals.Crimson, 6);
+		rootControl.AddChild(_statsCard);
 
-		var statsVBox = new VBoxContainer();
-		statsVBox.Position = new Vector2(26, 18);
-		statsVBox.Size = new Vector2(statsCard.Size.X - 52, statsCard.Size.Y - 36);
-		statsVBox.AddThemeConstantOverride("separation", 8);
-		statsCard.AddChild(statsVBox);
+		_statsVBox = new VBoxContainer();
+		_statsVBox.Position = new Vector2(26, 18);
+		_statsVBox.Size = new Vector2(_statsCard.Size.X - 52, _statsCard.Size.Y - 36);
+		_statsVBox.AddThemeConstantOverride("separation", 8);
+		_statsCard.AddChild(_statsVBox);
 
 		var statsTitle = new Label();
 		statsTitle.Text = "EXPEDITION FALLEN";
@@ -218,9 +228,9 @@ public partial class DeathScreen : CanvasLayer
 		statsTitle.AddThemeFontSizeOverride("font_size", 40);
 		statsTitle.AddThemeColorOverride("font_color", DungeonVisuals.CrimsonBright);
 		DungeonVisuals.ApplyPixelOutline(statsTitle, 3);
-		statsVBox.AddChild(statsTitle);
+		_statsVBox.AddChild(statsTitle);
 
-		DungeonVisuals.AddDivider(statsVBox, new Color(DungeonVisuals.Crimson.R, DungeonVisuals.Crimson.G, DungeonVisuals.Crimson.B, 0.55f), 2.0f);
+		DungeonVisuals.AddDivider(_statsVBox, new Color(DungeonVisuals.Crimson.R, DungeonVisuals.Crimson.G, DungeonVisuals.Crimson.B, 0.55f), 2.0f);
 
 		var rowsScroll = new ScrollContainer
 		{
@@ -229,7 +239,7 @@ public partial class DeathScreen : CanvasLayer
 			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
 			VerticalScrollMode = ScrollContainer.ScrollMode.Auto
 		};
-		statsVBox.AddChild(rowsScroll);
+		_statsVBox.AddChild(rowsScroll);
 
 		var rowsVBox = new VBoxContainer
 		{
@@ -254,18 +264,58 @@ public partial class DeathScreen : CanvasLayer
 		AddStatRow("RELICS CLAIMED", relicCount.ToString(), DungeonVisuals.Emerald, titleFont, rowsVBox);
 
 		// Back Button aligned to Stats Card
-		var backBtn = new Button();
-		backBtn.Text = "RETURN TO MAIN MENU";
-		backBtn.CustomMinimumSize = new Vector2(statsCard.Size.X, 48);
-		backBtn.Size = new Vector2(statsCard.Size.X, 48);
-		backBtn.Position = new Vector2(statsCard.Position.X, viewSize.Y * 0.78f);
-		DungeonVisuals.StyleButton(backBtn, DungeonVisuals.BrassGold, titleFont, 30, 4, DungeonVisuals.ObsidianCard, 24, 9);
-		rootControl.AddChild(backBtn);
+		_backBtn = new Button();
+		_backBtn.Text = "RETURN TO MAIN MENU";
+		DungeonVisuals.StyleButton(_backBtn, DungeonVisuals.BrassGold, titleFont, 30, 4, DungeonVisuals.ObsidianCard, 24, 9);
+		rootControl.AddChild(_backBtn);
 
-		backBtn.Pressed += OnBackToMainMenuPressed;
+		_backBtn.Pressed += OnBackToMainMenuPressed;
+		LayoutStatsSummary();
+		GetViewport().SizeChanged += LayoutStatsSummary;
 
 		MainMenu.ConnectButtonSounds(rootControl);
-		DungeonVisuals.AnimateModalOpen(statsCard);
+		DungeonVisuals.AnimateModalOpen(_statsCard);
+	}
+
+	private void LayoutStatsSummary()
+	{
+		var vp = GetViewport();
+		if (vp == null) return;
+		Vector2 viewSize = vp.GetVisibleRect().Size;
+		Vector2 heroPos = new Vector2(viewSize.X * 0.23f, viewSize.Y * 0.50f);
+
+		if (GodotObject.IsInstanceValid(_heroPedestal))
+		{
+			_heroPedestal.Position = heroPos - new Vector2(81, 93);
+		}
+		if (GodotObject.IsInstanceValid(_crimsonGlow))
+		{
+			_crimsonGlow.Position = heroPos - new Vector2(54, 54);
+		}
+		if (GodotObject.IsInstanceValid(_plinth))
+		{
+			_plinth.Position = new Vector2(heroPos.X - 46, heroPos.Y + 46);
+		}
+		if (GodotObject.IsInstanceValid(_heroSprite))
+		{
+			_heroSprite.Position = heroPos + new Vector2(0, 4);
+		}
+		if (GodotObject.IsInstanceValid(_statsCard))
+		{
+			_statsCard.Position = new Vector2(viewSize.X * 0.43f, viewSize.Y * 0.12f);
+			_statsCard.Size = new Vector2(Mathf.Max(320f, viewSize.X * 0.51f), Mathf.Max(220f, viewSize.Y * 0.62f));
+			if (GodotObject.IsInstanceValid(_statsVBox))
+			{
+				_statsVBox.Position = new Vector2(26, 18);
+				_statsVBox.Size = new Vector2(_statsCard.Size.X - 52, _statsCard.Size.Y - 36);
+			}
+			if (GodotObject.IsInstanceValid(_backBtn))
+			{
+				_backBtn.CustomMinimumSize = new Vector2(_statsCard.Size.X, 48);
+				_backBtn.Size = new Vector2(_statsCard.Size.X, 48);
+				_backBtn.Position = new Vector2(_statsCard.Position.X, Mathf.Min(viewSize.Y - 58f, _statsCard.Position.Y + _statsCard.Size.Y + 16f));
+			}
+		}
 	}
 
 	private void AddStatRow(string labelText, string valueText, Color valueColor, Font font, Control parent)

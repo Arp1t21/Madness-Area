@@ -55,14 +55,14 @@ public partial class MainMenu : CanvasLayer
 	private static void OnButtonHover(Button btn)
 	{
 		if (btn.Disabled) return;
-		var sound = HoverSound ?? GD.Load<AudioStream>("res://assets/sounds/hover.mp3");
+		var sound = HoverSound ??= GD.Load<AudioStream>("res://assets/sounds/hover.mp3");
 		PlayUISound(sound);
 	}
 
 	private static void OnButtonClick(Button btn)
 	{
 		if (btn.Disabled) return;
-		var sound = ClickSound ?? GD.Load<AudioStream>("res://assets/sounds/click.mp3");
+		var sound = ClickSound ??= GD.Load<AudioStream>("res://assets/sounds/click.mp3");
 		PlayUISound(sound);
 	}
 
@@ -83,15 +83,7 @@ public partial class MainMenu : CanvasLayer
 
 		// Load settings configuration on startup
 		SettingsManager.LoadSettings();
-
-		if (MusicManager.Instance == null) {
-			var musicManager = new MusicManager();
-			GetTree().Root.CallDeferred(Node.MethodName.AddChild, musicManager);
-		}
-		else
-		{
-			MusicManager.Instance.PlayMusic("res://assets/sounds/doom_10. Ties That Bind.mp3");
-		}
+		MusicManager.Instance?.PlayMusic("res://assets/sounds/doom_10. Ties That Bind.mp3");
 
 		var viewportSize = GetViewport().GetVisibleRect().Size;
 
@@ -120,6 +112,10 @@ public partial class MainMenu : CanvasLayer
 
 		// Подключаем звуки ко всем кнопкам в меню
 		ConnectButtonSounds(this);
+		if (GetViewport() != null)
+		{
+			GetViewport().SizeChanged += OnMainMenuViewportResized;
+		}
 
 		if (NetworkManager.Instance != null && !string.IsNullOrEmpty(NetworkManager.Instance.PendingDisconnectNotice))
 		{
@@ -907,11 +903,79 @@ public partial class MainMenu : CanvasLayer
 		ConnectButtonSounds(charSelectRoot);
 	}
 
-	private readonly System.Collections.Generic.List<(string SlotId, Button Btn, bool Occupied, bool Corrupted)> _slotButtons = new();
+	private readonly System.Collections.Generic.List<(string SlotId, Button Btn, bool Occupied, bool Corrupted, SaveData CachedSave)> _slotButtons = new();
 	private Label _slotHeaderLabel = null;
 	private ColorRect _slotDivider = null;
 	private Button _launchSlotBtn = null;
 	private Control _deleteConfirmDialog = null;
+
+	public override void _ExitTree()
+	{
+		if (GetViewport() != null)
+		{
+			GetViewport().SizeChanged -= OnMainMenuViewportResized;
+		}
+	}
+
+	private void OnMainMenuViewportResized()
+	{
+		var vp = GetViewport();
+		if (vp == null || _menuRoot == null || !GodotObject.IsInstanceValid(_menuRoot)) return;
+		Vector2 viewSize = vp.GetVisibleRect().Size;
+
+		const float panelW = 264.0f;
+		const float panelH = 256.0f;
+		float panelTop = Mathf.Max(136.0f, (viewSize.Y - panelH) * 0.56f);
+		float panelLeft = (viewSize.X - panelW) * 0.5f;
+
+		if (GodotObject.IsInstanceValid(_mainTitleContainer))
+		{
+			_mainTitleContainer.Position = new Vector2(0, Mathf.Max(16.0f, panelTop - 108.0f));
+			_mainTitleContainer.Size = new Vector2(viewSize.X, 100.0f);
+		}
+		if (GodotObject.IsInstanceValid(_mainMenuPanel))
+		{
+			_mainMenuPanel.Position = new Vector2(panelLeft, panelTop);
+			_mainMenuPanel.Size = new Vector2(panelW, panelH);
+		}
+		var vbox = GetNodeOrNull<VBoxContainer>("MenuRoot/VBoxContainer");
+		if (vbox != null)
+		{
+			vbox.Position = new Vector2(panelLeft + 20.0f, panelTop + 17.0f);
+			vbox.Size = new Vector2(panelW - 40.0f, panelH - 34.0f);
+		}
+		var footer = GetNodeOrNull<Label>("MenuRoot/MainFooterHint");
+		if (footer != null)
+		{
+			footer.Position = new Vector2(0, viewSize.Y - 28.0f);
+			footer.Size = new Vector2(viewSize.X, 20.0f);
+		}
+
+		if (_activeOverlay != null && GodotObject.IsInstanceValid(_activeOverlay))
+		{
+			string name = _activeOverlay.Name;
+			if (name == "CharSelectRoot")
+			{
+				_activeOverlay.GetParent()?.RemoveChild(_activeOverlay);
+				_activeOverlay.QueueFree();
+				_activeOverlay = null;
+				ShowCharacterSelection();
+			}
+			else if (name == "SlotSelectRoot")
+			{
+				string keepSlot = _selectedSlotId;
+				_activeOverlay.GetParent()?.RemoveChild(_activeOverlay);
+				_activeOverlay.QueueFree();
+				_activeOverlay = null;
+				ShowSlotSelection(_isLoadSlotMode);
+				if (!string.IsNullOrEmpty(keepSlot))
+				{
+					_selectedSlotId = keepSlot;
+					RefreshSlotHighlightAndDetails(keepSlot, _isLoadSlotMode);
+				}
+			}
+		}
+	}
 
 	private void ShowSlotSelection(bool isLoadMode)
 	{
@@ -1056,7 +1120,7 @@ public partial class MainMenu : CanvasLayer
 		{
 			if (!string.IsNullOrEmpty(_selectedSlotId))
 			{
-				LaunchSlot(_selectedSlotId, isLoadMode);
+				RequestLaunchOrConfirmSlot(slotSelectRoot, _selectedSlotId, isLoadMode);
 			}
 		};
 
@@ -1099,7 +1163,7 @@ public partial class MainMenu : CanvasLayer
 				DungeonVisuals.StyleButton(btn, DungeonVisuals.IronBorder, titleFont, 23, 5, DungeonVisuals.ObsidianDeep, 14, 4);
 			}
 
-			_slotButtons.Add((slotId, btn, occupied, corrupted));
+			_slotButtons.Add((slotId, btn, occupied, corrupted, slotSave));
 			btn.Pressed += () => OnSlotClicked(slotId, isLoadMode);
 		}
 
@@ -1250,12 +1314,119 @@ public partial class MainMenu : CanvasLayer
 		DungeonVisuals.AnimateModalOpen(card, dim);
 	}
 
+	private void ShowOverwriteConfirmationDialog(Control slotSelectRoot, string slotId)
+	{
+		if (_deleteConfirmDialog != null && GodotObject.IsInstanceValid(_deleteConfirmDialog))
+		{
+			_deleteConfirmDialog.QueueFree();
+		}
+
+		var titleFont = GameResourceCache.GetSilverFont();
+		_deleteConfirmDialog = new Control { Name = "OverwriteConfirmDialog" };
+		_deleteConfirmDialog.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+		slotSelectRoot.AddChild(_deleteConfirmDialog);
+
+		var dim = new ColorRect { Color = new Color(0f, 0f, 0f, 0.72f) };
+		dim.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+		_deleteConfirmDialog.AddChild(dim);
+
+		var center = new CenterContainer();
+		center.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+		_deleteConfirmDialog.AddChild(center);
+
+		var card = new PanelContainer { CustomMinimumSize = new Vector2(390, 162) };
+		card.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
+			DungeonVisuals.ObsidianDeep, DungeonVisuals.BrassGold, 2, 5, 10));
+		center.AddChild(card);
+
+		var margin = new MarginContainer();
+		margin.AddThemeConstantOverride("margin_left", 20);
+		margin.AddThemeConstantOverride("margin_right", 20);
+		margin.AddThemeConstantOverride("margin_top", 16);
+		margin.AddThemeConstantOverride("margin_bottom", 16);
+		card.AddChild(margin);
+
+		var vbox = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+		vbox.AddThemeConstantOverride("separation", 12);
+		margin.AddChild(vbox);
+
+		var titleLbl = new Label
+		{
+			Text = $"OVERWRITE SAVE SLOT #{slotId}?",
+			HorizontalAlignment = HorizontalAlignment.Center
+		};
+		if (titleFont != null) titleLbl.AddThemeFontOverride("font", titleFont);
+		titleLbl.AddThemeFontSizeOverride("font_size", 28);
+		titleLbl.AddThemeColorOverride("font_color", DungeonVisuals.BrassGold);
+		DungeonVisuals.ApplyPixelOutline(titleLbl, 2);
+		vbox.AddChild(titleLbl);
+
+		var descLbl = new Label
+		{
+			Text = $"Start a new expedition as {_selectedCharacterName.ToUpper()} and replace the existing progress in Slot #{slotId}?",
+			HorizontalAlignment = HorizontalAlignment.Center,
+			AutowrapMode = TextServer.AutowrapMode.WordSmart
+		};
+		if (titleFont != null) descLbl.AddThemeFontOverride("font", titleFont);
+		descLbl.AddThemeFontSizeOverride("font_size", 18);
+		descLbl.AddThemeColorOverride("font_color", DungeonVisuals.Parchment);
+		vbox.AddChild(descLbl);
+
+		var btnRow = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+		btnRow.AddThemeConstantOverride("separation", 14);
+		vbox.AddChild(btnRow);
+
+		var cancelBtn = new Button { Text = "CANCEL", CustomMinimumSize = new Vector2(128, 34) };
+		DungeonVisuals.StyleButton(cancelBtn, DungeonVisuals.IronBorder.Lightened(0.35f), titleFont, 22, 4);
+		cancelBtn.Pressed += () =>
+		{
+			_deleteConfirmDialog?.QueueFree();
+			_deleteConfirmDialog = null;
+		};
+		btnRow.AddChild(cancelBtn);
+
+		var confirmBtn = new Button { Text = "OVERWRITE", CustomMinimumSize = new Vector2(142, 34) };
+		DungeonVisuals.StyleButton(confirmBtn, DungeonVisuals.BrassGold, titleFont, 22, 4, new Color(0.22f, 0.16f, 0.05f, 0.96f));
+		confirmBtn.Pressed += () =>
+		{
+			_deleteConfirmDialog = null;
+			LaunchSlot(slotId, isLoadMode: false);
+		};
+		btnRow.AddChild(confirmBtn);
+
+		DungeonVisuals.AttachFrameAccent(card, DungeonVisuals.BrassGold, 5);
+		ConnectButtonSounds(_deleteConfirmDialog);
+		DungeonVisuals.AnimateModalOpen(card, dim);
+	}
+
+	private void RequestLaunchOrConfirmSlot(Control slotSelectRoot, string slotId, bool isLoadMode)
+	{
+		if (!isLoadMode)
+		{
+			bool isOccupied = false;
+			foreach (var entry in _slotButtons)
+			{
+				if (entry.SlotId == slotId)
+				{
+					isOccupied = entry.Occupied;
+					break;
+				}
+			}
+			if (isOccupied && GodotObject.IsInstanceValid(slotSelectRoot))
+			{
+				ShowOverwriteConfirmationDialog(slotSelectRoot, slotId);
+				return;
+			}
+		}
+		LaunchSlot(slotId, isLoadMode);
+	}
+
 	private void OnSlotClicked(string slotId, bool isLoadMode)
 	{
 		ulong now = Time.GetTicksMsec();
 		if (_lastClickedSlot == slotId && now - _lastClickTime < 400)
 		{
-			LaunchSlot(slotId, isLoadMode);
+			RequestLaunchOrConfirmSlot(_activeOverlay, slotId, isLoadMode);
 			return;
 		}
 
@@ -1267,9 +1438,27 @@ public partial class MainMenu : CanvasLayer
 
 	private void RefreshSlotHighlightAndDetails(string slotId, bool isLoadMode)
 	{
-		var slotSave = SaveManager.LoadSave(slotId);
-		bool isOccupied = slotSave != null;
-		bool isCorrupted = !isOccupied && SaveManager.IsSaveCorrupted(slotId);
+		SaveData slotSave = null;
+		bool isOccupied = false;
+		bool isCorrupted = false;
+		bool foundCached = false;
+		foreach (var entry in _slotButtons)
+		{
+			if (entry.SlotId == slotId)
+			{
+				slotSave = entry.CachedSave;
+				isOccupied = entry.Occupied;
+				isCorrupted = entry.Corrupted;
+				foundCached = true;
+				break;
+			}
+		}
+		if (!foundCached)
+		{
+			slotSave = SaveManager.LoadSave(slotId);
+			isOccupied = slotSave != null;
+			isCorrupted = !isOccupied && SaveManager.IsSaveCorrupted(slotId);
+		}
 		if (_deleteBtn != null)
 		{
 			_deleteBtn.Visible = isOccupied || isCorrupted;
@@ -1407,10 +1596,14 @@ public partial class MainMenu : CanvasLayer
 		if (_mainTitleContainer != null) _mainTitleContainer.Visible = false;
 		var hint = GetNodeOrNull<Control>("MenuRoot/MainFooterHint");
 		if (hint != null) hint.Visible = false;
+		var bg = GetNodeOrNull<Control>("Background");
+		if (bg != null) bg.Visible = false;
 	}
 
 	private void ShowMainMenu()
 	{
+		var bg = GetNodeOrNull<Control>("Background");
+		if (bg != null) bg.Visible = true;
 		var vbox = GetNodeOrNull<Control>("MenuRoot/VBoxContainer");
 		if (vbox != null) vbox.Visible = true;
 		if (_mainMenuPanel != null) _mainMenuPanel.Visible = true;

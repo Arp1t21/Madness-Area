@@ -349,6 +349,18 @@ public partial class SettingsMenu : CanvasLayer
 		_fpsOption.AddItem("144 FPS", 144);
 		_fpsOption.CustomMinimumSize = new Vector2(104, 24);
 		DungeonVisuals.StyleButton(_fpsOption, DungeonVisuals.BrassGold, font, 16, 3, DungeonVisuals.ObsidianDeep, 10, 2);
+		PopupMenu fpsPopup = _fpsOption.GetPopup();
+		if (fpsPopup != null)
+		{
+			if (font != null) fpsPopup.AddThemeFontOverride("font", font);
+			fpsPopup.AddThemeFontSizeOverride("font_size", 16);
+			fpsPopup.AddThemeColorOverride("font_color", DungeonVisuals.Parchment);
+			fpsPopup.AddThemeColorOverride("font_hover_color", DungeonVisuals.BrassGold);
+			fpsPopup.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePanelStyle(
+				DungeonVisuals.ObsidianDeep, DungeonVisuals.BrassGold, 1, 4, 4));
+			fpsPopup.AddThemeStyleboxOverride("hover", DungeonVisuals.CreatePillStyle(
+				DungeonVisuals.ObsidianElevated, DungeonVisuals.BrassDim, 1, 3, 6, 2));
+		}
 		vbox.AddChild(CreateOptionRow("FPS Limit", _fpsOption, font));
 
 		_vsyncCheck = new CheckBox();
@@ -586,7 +598,7 @@ public partial class SettingsMenu : CanvasLayer
 		{
 			if (_pendingKeyBinds.TryGetValue(pair.Key, out Key key))
 			{
-				pair.Value.Text = key.ToString();
+				pair.Value.Text = SettingsManager.FormatKeyDisplayName(key);
 				DungeonVisuals.StyleButton(pair.Value, DungeonVisuals.BrassGold, font, 15, 3, DungeonVisuals.ObsidianDeep, 8, 2);
 			}
 		}
@@ -609,6 +621,12 @@ public partial class SettingsMenu : CanvasLayer
 		{
 			if (@event.IsActionPressed("ui_cancel"))
 			{
+				if (_fpsOption != null && _fpsOption.GetPopup() != null && _fpsOption.GetPopup().Visible)
+				{
+					_fpsOption.GetPopup().Hide();
+					GetViewport().SetInputAsHandled();
+					return;
+				}
 				OnCancelPressed();
 				GetViewport().SetInputAsHandled();
 			}
@@ -655,7 +673,7 @@ public partial class SettingsMenu : CanvasLayer
 		_brightnessSlider.Value = 1.0f;
 		_fpsOption.Select(2); // 60 FPS
 		_vsyncCheck.ButtonPressed = true;
-		if (_fullscreenCheck != null) _fullscreenCheck.ButtonPressed = false;
+		if (_fullscreenCheck != null) _fullscreenCheck.ButtonPressed = true;
 		_screenshakeSlider.Value = 1.0f;
 		_masterSlider.Value = 80.0f;
 		_musicSlider.Value = 70.0f;
@@ -692,6 +710,8 @@ public partial class SettingsMenu : CanvasLayer
 
 		var level = GetTree().GetFirstNodeInGroup("Level") as Level;
 		level?.RefreshAmbientLighting();
+		var hud = GetTree().GetFirstNodeInGroup("HUD") as HUD;
+		hud?.UpdateAbilitiesUI();
 
 		QueueFree();
 	}

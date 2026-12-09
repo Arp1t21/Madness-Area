@@ -12,7 +12,7 @@ dest_files=["res://.godot/imported/doom_22. Damnation.mp3-ea8a1fd318d4792bc142e2
 
 [params]
 
-loop=false
+loop=true
 loop_offset=0
 bpm=0
 beat_count=0

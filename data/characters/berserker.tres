@@ -1,7 +1,7 @@
 [gd_resource type="Resource" script_class="PlayerData" load_steps=14 format=3 uid="uid://cu00jnkvki4uk"]
 
 [ext_resource type="Script" uid="uid://qqaqh6s4vgb4" path="res://scripts/resources/PlayerData.cs" id="1_script"]
-[ext_resource type="Resource" path="res://data/waepons/double_axe.tres" id="2_daxe"]
+[ext_resource type="Resource" path="res://data/weapons/double_axe.tres" id="2_daxe"]
 [ext_resource type="Texture2D" uid="uid://bc3xe0aip7m08" path="res://assets/objects/0x72_DungeonTilesetII_v1.7.png" id="3_atlas"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_hit"]

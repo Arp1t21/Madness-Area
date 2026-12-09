@@ -1,4 +1,5 @@
 using Godot;
+using System;
 
 /// <summary>
 /// Shared base class for magnetizing dungeon pickups (coins, mana crystals, etc.).
@@ -67,16 +68,31 @@ public abstract partial class PickupItem : Node2D
 			shadowEnabled: false);
 	}
 
+	public bool IsCollected => _collected;
 	private bool _collected = false;
 	private bool IsCoopSession => NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession;
 	private bool IsServerAuthority => !IsCoopSession || (NetworkManager.Instance != null && NetworkManager.Instance.IsServerAuthority);
+
+	protected virtual void OnCollectedBroadcast(Player collector) { }
+
+	public override void _ExitTree()
+	{
+		if (_area != null && GodotObject.IsInstanceValid(_area))
+		{
+			_area.AreaEntered -= _on_area_2d_area_entered;
+		}
+		base._ExitTree();
+	}
 
 	private void PlaySpawnAnimation()
 	{
 		_isAnimatingSpawn = true;
 
 		Vector2 startPos = GlobalPosition;
-		Vector2 rawLandPos = startPos + new Vector2((float)GD.RandRange(-15.0, 15.0), 5.0f);
+		// Детерминированный разброс, чтобы на хосте и клиентах монета приземлялась в одну и ту же точку
+		int hash = HashCode.Combine(Name.ToString(), Mathf.RoundToInt(startPos.X * 10f), Mathf.RoundToInt(startPos.Y * 10f));
+		float deterministicOffsetX = (((hash & 0xFFFF) / 65535.0f) * 30.0f) - 15.0f;
+		Vector2 rawLandPos = startPos + new Vector2(deterministicOffsetX, 5.0f);
 		var level = GetTree()?.GetFirstNodeInGroup("Level") as Level;
 		Vector2 landPos = level != null ? level.FindNearestFreeSpot(rawLandPos) : rawLandPos;
 		Vector2 jumpPos = (startPos + landPos) * 0.5f + new Vector2(0, -18.0f);
@@ -136,17 +152,20 @@ public abstract partial class PickupItem : Node2D
 			if (GlobalPosition.DistanceTo(_targetPlayer.GlobalPosition) <= Mathf.Max(6.0f, step) && !_collected)
 			{
 				_collected = true;
-				if (_targetPlayer is Player player)
+				Player collector = _targetPlayer as Player;
+				if (collector != null)
 				{
-					ApplyPickupEffect(player);
+					ApplyPickupEffect(collector);
 				}
 
 				if (IsCoopSession)
 				{
-					Rpc(nameof(RpcFinishPickup));
+					long collectorPeerId = collector != null ? collector.PeerId : 1L;
+					Rpc(nameof(RpcFinishPickup), collectorPeerId);
 				}
 				else
 				{
+					OnCollectedBroadcast(collector);
 					FinishPickupLocal();
 				}
 			}
@@ -270,11 +289,13 @@ public abstract partial class PickupItem : Node2D
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RpcFinishPickup()
+	private void RpcFinishPickup(long collectorPeerId)
 	{
 		int sender = Multiplayer.GetRemoteSenderId();
 		if (IsCoopSession && sender != 0 && sender != 1) return;
 		_collected = true;
+		Player collector = NetworkManager.GetPlayerByPeerId(GetTree(), collectorPeerId);
+		OnCollectedBroadcast(collector);
 		FinishPickupLocal();
 	}
 }

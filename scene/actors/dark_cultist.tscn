@@ -2,7 +2,7 @@
 
 [ext_resource type="Script" uid="uid://53n2lhyy0mnd" path="res://scripts/entities/enemy/DarkCultist.cs" id="1_script"]
 [ext_resource type="Resource" uid="uid://c7n0ksvt7f1ar" path="res://data/enemies/dark_cultist.tres" id="2_config"]
-[ext_resource type="Resource" path="res://data/waepons/enemies/cultist_staff.tres" id="3_weapon"]
+[ext_resource type="Resource" path="res://data/weapons/enemies/cultist_staff.tres" id="3_weapon"]
 [ext_resource type="Texture2D" uid="uid://bc3xe0aip7m08" path="res://assets/objects/0x72_DungeonTilesetII_v1.7.png" id="4_atlas"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_idle0"]

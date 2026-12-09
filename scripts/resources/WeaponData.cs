@@ -22,6 +22,7 @@ public partial class WeaponData : Resource
 	[Export] public AudioStream EmptySound;
 
 	[ExportGroup("Visuals")]
+	[Export] public Texture2D Icon;
 	[Export] public PackedScene WeaponVisualPrefab; // Сцена визуала взмаха (attack_ability.tscn)
 
 	[ExportGroup("Ranged Only")]
@@ -77,6 +78,7 @@ public partial class WeaponData : Resource
 			ReloadSound = ReloadSound,
 			EquipSound = EquipSound,
 			EmptySound = EmptySound,
+			Icon = Icon,
 			WeaponVisualPrefab = WeaponVisualPrefab,
 			IsRanged = IsRanged,
 			BulletPrefab = BulletPrefab,

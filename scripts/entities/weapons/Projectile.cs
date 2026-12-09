@@ -21,25 +21,57 @@ public partial class Projectile : Node2D
 	[Export] public float GlowEnergy = 0.65f;
 	[Export] public int GlowTextureSize = 68;
 
+	private const float MaxLifetimeSeconds = 6.0f;
+	private Area2D _area;
 	private Vector2 _prevPos;
 	private float _distanceTraveled = 0.0f;
+	private float _elapsedLifetime = 0.0f;
 	private readonly System.Collections.Generic.HashSet<ulong> _hitTargets = new System.Collections.Generic.HashSet<ulong>();
 
 	public override void _Ready()
 	{
 		Scale = Vector2.One;
+		if (!Direction.IsFinite() || Direction.LengthSquared() < 0.0001f)
+		{
+			Direction = Vector2.Right;
+		}
+		else
+		{
+			Direction = Direction.Normalized();
+		}
+		if (!float.IsFinite(Speed) || Speed <= 0.01f)
+		{
+			Speed = 100.0f;
+		}
+		if (!float.IsFinite(Range) || Range <= 0.01f)
+		{
+			Range = 500.0f;
+		}
+
 		_prevPos = GlobalPosition;
 		_distanceTraveled = 0.0f;
+		_elapsedLifetime = 0.0f;
 
-		var area = GetNodeOrNull<Area2D>("Area2D") ?? GetNodeOrNull<Area2D>(".");
-		if (area != null)
+		_area = GetNodeOrNull<Area2D>("Area2D") ?? GetNodeOrNull<Area2D>(".");
+		if (_area != null)
 		{
-			area.AreaEntered += _on_area_2d_area_entered;
-			area.BodyEntered += _on_body_entered;
+			_area.CollisionLayer = IsPlayerOwned ? 4u : 2u;
+			_area.CollisionMask = 1u | (IsPlayerOwned ? (64u | 128u) : 32u);
+			_area.AreaEntered += _on_area_2d_area_entered;
+			_area.BodyEntered += _on_body_entered;
 		}
 		else
 		{
 			GD.PushWarning("Projectile: No Area2D found to detect collisions!");
+		}
+
+		foreach (var child in GetChildren())
+		{
+			if (child is CpuParticles2D existingTrail)
+			{
+				existingTrail.LocalCoords = false;
+				existingTrail.Direction = -Direction;
+			}
 		}
 
 		if (EnableSoftGlow || DrawOrbVisual)
@@ -140,15 +172,73 @@ public partial class Projectile : Node2D
 		AddChild(trail);
 	}
 
+	public override void _ExitTree()
+	{
+		if (_area != null && GodotObject.IsInstanceValid(_area))
+		{
+			_area.AreaEntered -= _on_area_2d_area_entered;
+			_area.BodyEntered -= _on_body_entered;
+		}
+		base._ExitTree();
+	}
+
 	public override void _PhysicsProcess(double delta)
 	{
+		if (_isDestroyed) return;
+
+		float dt = (float)delta;
+		_elapsedLifetime += dt;
+		if (_elapsedLifetime >= MaxLifetimeSeconds)
+		{
+			_isDestroyed = true;
+			QueueFree();
+			return;
+		}
+
 		_prevPos = GlobalPosition;
-		Vector2 step = Direction * Speed * (float)delta;
+		Vector2 step = Direction * Speed * dt;
+		float stepLen = step.Length();
+
+		if (stepLen > 3.5f)
+		{
+			var space = GetWorld2D()?.DirectSpaceState;
+			if (space != null)
+			{
+				uint rayMask = 1u | (IsPlayerOwned ? 64u : 32u);
+				var query = PhysicsRayQueryParameters2D.Create(_prevPos, _prevPos + step, rayMask);
+				query.HitFromInside = false;
+				var hit = space.IntersectRay(query);
+				if (hit != null && hit.Count > 0 && hit.TryGetValue("collider", out Variant colVar))
+				{
+					if (colVar.AsGodotObject() is Node hitNode)
+					{
+						Vector2 hitPos = hit.ContainsKey("position") ? hit["position"].AsVector2() : (_prevPos + step);
+						GlobalPosition = hitPos;
+						_distanceTraveled += _prevPos.DistanceTo(hitPos);
+						HandleCollision(hitNode);
+						if (_isDestroyed || IsQueuedForDeletion()) return;
+						// If piercing or bounced, continue smoothly from resolved position
+						if (_prevPos == GlobalPosition)
+						{
+							return;
+						}
+						if (_distanceTraveled >= Range)
+						{
+							_isDestroyed = true;
+							QueueFree();
+						}
+						return;
+					}
+				}
+			}
+		}
+
 		Position += step;
-		_distanceTraveled += step.Length();
+		_distanceTraveled += stepLen;
 
 		if (_distanceTraveled >= Range)
 		{
+			_isDestroyed = true;
 			QueueFree();
 		}
 	}
@@ -201,6 +291,35 @@ public partial class Projectile : Node2D
 				70.0f,
 				0.8f);
 
+			if (!IsPiercing)
+			{
+				_isDestroyed = true;
+				QueueFree();
+			}
+		}
+		else if (IsPlayerOwned && (hitNode is ExplosiveBomb || hitNode is MimicChest))
+		{
+			if (!_hitTargets.Add(hitNode.GetInstanceId())) return;
+			if (isServerAuthority)
+			{
+				if (hitNode is ExplosiveBomb bomb)
+				{
+					bomb.TriggerByWeaponHit();
+				}
+				else if (hitNode is MimicChest mimic)
+				{
+					mimic.WakeUp(Damage);
+				}
+			}
+			DungeonVisuals.SpawnImpactSparks(
+				GetTree().CurrentScene ?? GetTree().Root,
+				GlobalPosition,
+				-Direction,
+				new Color(1.0f, 0.78f, 0.35f),
+				6,
+				42.0f,
+				70.0f,
+				0.8f);
 			if (!IsPiercing)
 			{
 				_isDestroyed = true;
@@ -262,24 +381,14 @@ public partial class Projectile : Node2D
 
 		if (space != null)
 		{
-			var excludeRids = new Godot.Collections.Array<Rid>();
-			foreach (Node n in GetTree().GetNodesInGroup("Enemies"))
-			{
-				if (n is CollisionObject2D co && GodotObject.IsInstanceValid(co)) excludeRids.Add(co.GetRid());
-			}
-			foreach (Node n in GetTree().GetNodesInGroup("Player"))
-			{
-				if (n is CollisionObject2D co && GodotObject.IsInstanceValid(co)) excludeRids.Add(co.GetRid());
-			}
-
 			Vector2 rayStart = _prevPos.DistanceSquaredTo(GlobalPosition) > 0.01f
 				? _prevPos - Direction * 4.0f
 				: GlobalPosition - Direction * 16.0f;
 			Vector2 rayEnd = GlobalPosition + Direction * 12.0f;
 
+			// Layer 1u contains exclusively world walls/columns
 			var query = PhysicsRayQueryParameters2D.Create(rayStart, rayEnd, 1u);
-			query.Exclude = excludeRids;
-			query.HitFromInside = true;
+			query.HitFromInside = false;
 			var res = space.IntersectRay(query);
 			if (res != null && res.Count > 0 && res.ContainsKey("normal"))
 			{
@@ -288,16 +397,34 @@ public partial class Projectile : Node2D
 			}
 		}
 
-		if (normal == Vector2.Zero)
+		if (normal.LengthSquared() < 0.001f)
 		{
 			normal = Mathf.Abs(Direction.X) >= Mathf.Abs(Direction.Y)
 				? new Vector2(-Mathf.Sign(Direction.X), 0.0f)
 				: new Vector2(0.0f, -Mathf.Sign(Direction.Y));
 		}
+		else
+		{
+			normal = normal.Normalized();
+		}
 
 		Direction = Direction.Bounce(normal).Normalized();
 		Rotation = Direction.Angle();
-		GlobalPosition = hitPos + normal * 4.5f + Direction * 4.5f;
+
+		Vector2 safeOrigin = hitPos + normal * 2.5f;
+		Vector2 desiredPos = safeOrigin + Direction * 3.0f;
+		if (space != null)
+		{
+			var checkQuery = PhysicsRayQueryParameters2D.Create(safeOrigin, desiredPos, 1u);
+			checkQuery.HitFromInside = true;
+			var cornerHit = space.IntersectRay(checkQuery);
+			if (cornerHit != null && cornerHit.Count > 0)
+			{
+				desiredPos = safeOrigin;
+			}
+		}
+
+		GlobalPosition = desiredPos;
 		_prevPos = GlobalPosition;
 		RemainingWallBounces--;
 		_hitTargets.Clear();

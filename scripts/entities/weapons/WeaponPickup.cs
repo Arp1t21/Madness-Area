@@ -47,8 +47,8 @@ public partial class WeaponPickup : Node2D, IInteractable
 			_nameLabel.Visible = false;
 		}
 
-		// Маска 18: Слой 2 (игрок, значение 2) + Слой 5 (зона подбора, значение 16)
-		_pickupArea.CollisionMask = 18;
+		// Маска 16: Слой 5 (Area2DPickWeapon игрока, значение 16)
+		_pickupArea.CollisionMask = 16;
 		_pickupArea.CollisionLayer = 0;
 
 		_pickupArea.AreaEntered += OnAreaEntered;
@@ -134,9 +134,22 @@ public partial class WeaponPickup : Node2D, IInteractable
 			return null;
 			}
 
+	public override void _ExitTree()
+	{
+		if (_pickupArea != null && GodotObject.IsInstanceValid(_pickupArea))
+		{
+			_pickupArea.AreaEntered -= OnAreaEntered;
+			_pickupArea.AreaExited -= OnAreaExited;
+			_pickupArea.BodyEntered -= OnBodyEntered;
+			_pickupArea.BodyExited -= OnBodyExited;
+		}
+		base._ExitTree();
+	}
+
 	public void Interact(Player player)
 	{
 		if (WeaponToGive == null || _consumed) return;
+		if (player != null && player.CharacterAbilities != null && player.CharacterAbilities.IsNormalAttackBlocked) return;
 
 		if (IsCoopSession)
 		{
@@ -160,6 +173,7 @@ public partial class WeaponPickup : Node2D, IInteractable
 		}
 
 		if (emptySlotIndex != -1) {
+			_consumed = true;
 			player.WeaponSlots[emptySlotIndex].ResetAmmoForNewWeapon();
 			player.WeaponSlots[emptySlotIndex].CurrentWeapon = WeaponToGive;
 			player.SelectSlot(emptySlotIndex); // Сразу берем в руки
@@ -171,6 +185,7 @@ public partial class WeaponPickup : Node2D, IInteractable
 			// Все слоты заняты. Меняем оружие в текущей активной руке!
 			int activeIndex = player.CurrentSlotIndex;
 			if (activeIndex >= 0 && activeIndex < player.WeaponSlots.Count) {
+				_consumed = true;
 				WeaponData oldWeapon = player.WeaponSlots[activeIndex].CurrentWeapon;
 				
 				// 1. Деактивируем старое состояние и сбрасываем магазин под новое оружие

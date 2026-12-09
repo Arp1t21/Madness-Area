@@ -63,18 +63,29 @@ public partial class Enemy : CharacterBody2D
 	private float _retargetTimer = 0.0f;
 	private Node2D _activeTelegraph;
 
-	// Shared per-physics-frame cached enemy list to avoid O(N) Godot group marshalling per enemy
-	private static ulong s_cachedEnemiesFrame = ulong.MaxValue;
+	// Shared frame-cached enemy list to avoid O(N) Godot group marshalling across AI, lasers, HUD, and networking
+	private static ulong s_cachedEnemiesPhysicsFrame = ulong.MaxValue;
+	private static ulong s_cachedEnemiesProcessFrame = ulong.MaxValue;
+	private static SceneTree s_cachedEnemiesTree;
 	private static readonly List<Enemy> s_cachedAliveEnemies = new List<Enemy>(64);
-	private static readonly Godot.Collections.Array<Rid> s_losExcludeRids = new Godot.Collections.Array<Rid>();
 
-	private static List<Enemy> GetCachedAliveEnemies(SceneTree tree)
+	public static IReadOnlyList<Enemy> GetCachedAliveEnemies(SceneTree tree)
 	{
-		ulong frame = Engine.GetPhysicsFrames();
-		if (s_cachedEnemiesFrame == frame) return s_cachedAliveEnemies;
-		s_cachedEnemiesFrame = frame;
+		if (tree == null)
+		{
+			s_cachedAliveEnemies.Clear();
+			return s_cachedAliveEnemies;
+		}
+		ulong physFrame = Engine.GetPhysicsFrames();
+		ulong procFrame = Engine.GetProcessFrames();
+		if (s_cachedEnemiesTree == tree && s_cachedEnemiesPhysicsFrame == physFrame && s_cachedEnemiesProcessFrame == procFrame)
+		{
+			return s_cachedAliveEnemies;
+		}
+		s_cachedEnemiesTree = tree;
+		s_cachedEnemiesPhysicsFrame = physFrame;
+		s_cachedEnemiesProcessFrame = procFrame;
 		s_cachedAliveEnemies.Clear();
-		if (tree == null) return s_cachedAliveEnemies;
 		foreach (Node node in tree.GetNodesInGroup("Enemies"))
 		{
 			if (node is Enemy e && GodotObject.IsInstanceValid(e) && !e._hasDied && e.CurrentHealth > 0)
@@ -167,6 +178,8 @@ public partial class Enemy : CharacterBody2D
 		_flankSign = (flankIdx % 2 == 0) ? 1.0f : -1.0f;
 
 		ZIndex = 2;
+		CollisionLayer = 64;
+		CollisionMask = 1 | 32 | 64;
 		_sprite = GetNodeOrNull<AnimatedSprite2D>("AnimatedSprite2D");
 		if (_sprite != null)
 		{
@@ -266,6 +279,17 @@ public partial class Enemy : CharacterBody2D
 				hitBox.AreaEntered += _on_area_2d_area_entered;
 			}
 		}
+	}
+
+	public float EffectiveAttackRange => (Config?.AttackRange ?? 24.0f) * Mathf.Max(1.0f, Scale.X);
+	public Vector2 BodyCenter => GlobalPosition + new Vector2(0.0f, -10.0f * Scale.Y);
+	protected bool IsDisarmed => _statusManager != null && _statusManager.HasEffect(StatusEffectType.Disarm);
+
+	public float GetCombatDistanceTo(Node2D target)
+	{
+		if (target == null || !GodotObject.IsInstanceValid(target)) return float.MaxValue;
+		Vector2 targetCenter = target is Player ? (target.GlobalPosition + new Vector2(0.0f, -9.0f)) : target.GlobalPosition;
+		return Mathf.Min(GlobalPosition.DistanceTo(target.GlobalPosition), BodyCenter.DistanceTo(targetCenter));
 	}
 
 	public void PromoteToBoss(int levelIndex)
@@ -540,38 +564,22 @@ public partial class Enemy : CharacterBody2D
 		AddChild(_warningLabel);
 	}
 
-	protected bool HasLineOfSightToPlayer()
+	protected bool HasLineOfSightToPoint(Vector2 targetWorldPoint)
 	{
-		if (_player == null || !GodotObject.IsInstanceValid(_player)) return false;
 		var spaceState = GetWorld2D()?.DirectSpaceState;
 		if (spaceState == null) return true;
 
-		var query = PhysicsRayQueryParameters2D.Create(GlobalPosition, _player.GlobalPosition);
-		query.CollisionMask = 1;
+		// Layer 1u contains exclusively world walls/columns
+		var query = PhysicsRayQueryParameters2D.Create(GlobalPosition + new Vector2(0.0f, -6.0f * Scale.Y), targetWorldPoint, 1u);
 		query.HitFromInside = false;
-
-		s_losExcludeRids.Clear();
-		s_losExcludeRids.Add(GetRid());
-		s_losExcludeRids.Add(_player.GetRid());
-		var aliveEnemies = GetCachedAliveEnemies(GetTree());
-		for (int i = 0; i < aliveEnemies.Count; i++)
-		{
-			Enemy other = aliveEnemies[i];
-			if (other != this && GodotObject.IsInstanceValid(other))
-			{
-				s_losExcludeRids.Add(other.GetRid());
-			}
-		}
-		query.Exclude = s_losExcludeRids;
-
 		var result = spaceState.IntersectRay(query);
-		if (result == null || result.Count == 0) return true;
-		if (result.TryGetValue("collider", out Variant colVar))
-		{
-			GodotObject colObj = colVar.AsGodotObject();
-			if (colObj is Enemy || colObj is Player) return true;
-		}
-		return false;
+		return result == null || result.Count == 0;
+	}
+
+	protected bool HasLineOfSightToPlayer()
+	{
+		if (_player == null || !GodotObject.IsInstanceValid(_player)) return false;
+		return HasLineOfSightToPoint(_player.GlobalPosition + new Vector2(0.0f, -6.0f));
 	}
 
 	protected Vector2 UpdateNavigationDirection(double delta, float waypointReachDist = 12.0f)
@@ -768,6 +776,29 @@ public partial class Enemy : CharacterBody2D
 		}
 	}
 
+	public byte GetCompactNetworkStateByte()
+	{
+		string anim = GetCurrentAnimationName();
+		byte animCode = 0; // 0 = idle, 1 = walk/run
+		if (!string.IsNullOrEmpty(anim) &&
+			(anim.Equals("walk", StringComparison.OrdinalIgnoreCase) || anim.Equals("run", StringComparison.OrdinalIgnoreCase)))
+		{
+			animCode = 1;
+		}
+		byte flags = animCode;
+		if (GetSpriteFlipH()) flags |= 4;
+		if (IsWarningVisible()) flags |= 8;
+		return flags;
+	}
+
+	public void ApplyCompactNetworkSnapshot(Vector2 pos, float hp, byte stateByte)
+	{
+		string resolvedAnim = (stateByte & 3) == 1 ? WalkAnimationName : IdleAnimationName;
+		bool flipH = (stateByte & 4) != 0;
+		bool warning = (stateByte & 8) != 0;
+		ApplyNetworkSnapshot(pos, hp, resolvedAnim, flipH, warning);
+	}
+
 	public string GetCurrentAnimationName()
 	{
 		return _sprite != null ? _sprite.Animation.ToString() : IdleAnimationName;
@@ -826,6 +857,11 @@ public partial class Enemy : CharacterBody2D
 			if (_isPreparingAttack) CancelAttack();
 			Velocity = Velocity.Lerp(Vector2.Zero, 0.25f);
 			return false;
+		}
+
+		if (IsDisarmed && _isPreparingAttack)
+		{
+			CancelAttack();
 		}
 
 		if (_cancelAttackCooldown > 0)
@@ -907,7 +943,7 @@ public partial class Enemy : CharacterBody2D
 			_sprite.FlipH = _player.GlobalPosition.X < GlobalPosition.X;
 		}
 
-		if (_cancelAttackCooldown <= 0 && _attackController != null && _attackController.CanAttack())
+		if (!IsDisarmed && _cancelAttackCooldown <= 0 && _attackController != null && _attackController.CanAttack())
 		{
 			if (dist <= triggerRange && HasLineOfSightToPlayer())
 			{
@@ -960,6 +996,7 @@ public partial class Enemy : CharacterBody2D
 
 	protected void StartAttackPreparation()
 	{
+		if (IsDisarmed) return;
 		_isPreparingAttack = true;
 		_preAttackTimer = 0.0f;
 		_periodicCheckTimer = Mathf.Min(0.25f, (Config?.PreAttackDelay ?? 0.5f) * 0.5f);
@@ -986,7 +1023,7 @@ public partial class Enemy : CharacterBody2D
 		if (_periodicCheckTimer <= 0)
 		{
 			_periodicCheckTimer = 0.25f;
-			if (GlobalPosition.DistanceTo(_player.GlobalPosition) > Config.AttackRange + 15.0f)
+			if (GetCombatDistanceTo(_player) > EffectiveAttackRange + 15.0f * Mathf.Max(1.0f, Scale.X))
 			{
 				CancelAttack();
 				return;
@@ -1059,8 +1096,8 @@ public partial class Enemy : CharacterBody2D
 				}
 				Vector2 source = attacker != null ? attacker.GlobalPosition : controller.GlobalPosition;
 
-				float dist = GlobalPosition.DistanceTo(source);
-				float weaponRange = controller.CurrentWeapon.AttackRange;
+				float dist = GetCombatDistanceTo(attacker != null ? (Node2D)attacker : controller);
+				float weaponRange = controller.CurrentWeapon.AttackRange + 12.0f * Mathf.Max(1.0f, Scale.X);
 
 				if (dist <= weaponRange + 18.0f)
 				{
@@ -1254,16 +1291,15 @@ public partial class Enemy : CharacterBody2D
 
 	protected void SpawnDamageNumber(float amount, bool isCrit = false, Color? overrideColor = null)
 	{
-		if (GetParent() == null) return;
-		var ft = new FloatingText();
-		GetParent().AddChild(ft);
+		Node host = GetParent();
+		if (host == null) return;
 		float offsetX = (float)GD.RandRange(-10.0f, 10.0f);
 		float offsetY = (float)GD.RandRange(-4.0f, 4.0f);
-		ft.GlobalPosition = GlobalPosition + new Vector2(offsetX, -12.0f + offsetY);
+		Vector2 pos = GlobalPosition + new Vector2(offsetX, -12.0f + offsetY);
 		Color textColor = overrideColor ?? (isCrit ? new Color(1.0f, 0.86f, 0.20f) : (Config?.DamageNumberColor ?? new Color(1, 1, 0)));
 		int displayDmg = Mathf.Max(1, Mathf.RoundToInt(amount));
 		string text = isCrit ? $"{displayDmg}!" : displayDmg.ToString();
-		ft.Init(text, textColor);
+		FloatingText.Spawn(host, pos, text, textColor);
 	}
 
 	protected virtual void Die()
@@ -1304,19 +1340,20 @@ public partial class Enemy : CharacterBody2D
 
 		if (IsBoss)
 		{
-			// Босс гарантированно роняет горсть монет и кристаллов маны
+			// Босс гарантированно роняет горсть монет и кристаллов маны сразу, чтобы игрок не потерял награду при спуске
 			var lvl = GetTree()?.GetFirstNodeInGroup("Level") as Level;
 			bool pitchBlackBoss = lvl != null && lvl.CurrentFloorEvent == GameLogic.FloorEventType.PitchBlack;
 			int bossCoins = pitchBlackBoss ? 9 : 6;
+			const float bossLootDelay = 0.08f;
 			for (int i = 0; i < bossCoins; i++)
 			{
 				Vector2 offset = new Vector2((float)GD.RandRange(-8, 8), (float)GD.RandRange(-8, 8));
-				DelayedDrop(deathPos + offset, parentNode, isMana: false, delay: animDuration);
+				DelayedDrop(deathPos + offset, parentNode, isMana: false, delay: bossLootDelay);
 			}
 			for (int i = 0; i < 3; i++)
 			{
 				Vector2 offset = new Vector2((float)GD.RandRange(-7, 7), (float)GD.RandRange(-7, 7));
-				DelayedDrop(deathPos + offset, parentNode, isMana: true, delay: animDuration);
+				DelayedDrop(deathPos + offset, parentNode, isMana: true, delay: bossLootDelay);
 			}
 		}
 		else if (Config != null)
@@ -1641,6 +1678,8 @@ public partial class Enemy : CharacterBody2D
 				{
 					if (child is CpuParticles2D particles)
 					{
+						particles.LocalCoords = false;
+						particles.Direction = -dir;
 						particles.Color = glowColor;
 						if (particles.ColorRamp != null)
 						{

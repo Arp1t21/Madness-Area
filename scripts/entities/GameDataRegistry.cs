@@ -31,28 +31,39 @@ public static class GameDataRegistry
 		float RangedResistance,
 		float EffectResistance);
 
+	private readonly record struct WeaponExportSnapshot(
+		string WeaponName,
+		SavedWeaponStats Stats,
+		float AttackRange,
+		float Recoil,
+		bool IsAutoAim,
+		float OrientationOffset,
+		float FlipOrientationOffset,
+		bool IsRanged,
+		Color LaserColor);
+
 	private static readonly string[] KnownPlayerWeaponPaths =
 	{
-		"res://data/waepons/auto_rifle.tres",
-		"res://data/waepons/axe.tres",
-		"res://data/waepons/dagger.tres",
-		"res://data/waepons/double_axe.tres",
-		"res://data/waepons/greatsword.tres",
-		"res://data/waepons/hunter_bow.tres",
-		"res://data/waepons/katana.tres",
-		"res://data/waepons/knight_sword.tres",
-		"res://data/waepons/laser_cannon.tres",
-		"res://data/waepons/magic_staff.tres",
-		"res://data/waepons/revolver.tres",
-		"res://data/waepons/shotgun.tres"
+		"res://data/weapons/auto_rifle.tres",
+		"res://data/weapons/axe.tres",
+		"res://data/weapons/dagger.tres",
+		"res://data/weapons/double_axe.tres",
+		"res://data/weapons/greatsword.tres",
+		"res://data/weapons/hunter_bow.tres",
+		"res://data/weapons/katana.tres",
+		"res://data/weapons/knight_sword.tres",
+		"res://data/weapons/laser_cannon.tres",
+		"res://data/weapons/magic_staff.tres",
+		"res://data/weapons/revolver.tres",
+		"res://data/weapons/shotgun.tres"
 	};
 
 	private static readonly string[] KnownEnemyWeaponPaths =
 	{
-		"res://data/waepons/enemies/archer_bow.tres",
-		"res://data/waepons/enemies/cultist_staff.tres",
-		"res://data/waepons/enemies/ghost.tres",
-		"res://data/waepons/enemies/orc_melee.tres"
+		"res://data/weapons/enemies/archer_bow.tres",
+		"res://data/weapons/enemies/cultist_staff.tres",
+		"res://data/weapons/enemies/ghost.tres",
+		"res://data/weapons/enemies/orc_melee.tres"
 	};
 
 	private static readonly string[] KnownEnemyPaths =
@@ -86,8 +97,7 @@ public static class GameDataRegistry
 	public static readonly Dictionary<string, PlayerBaseSnapshot> InitialPlayerStats = new Dictionary<string, PlayerBaseSnapshot>(StringComparer.OrdinalIgnoreCase);
 
 	// Immutable first-load fallbacks so exported binary PCKs (where raw .tres text is absent) can still restore clean base stats.
-	private static readonly Dictionary<string, SavedWeaponStats> ExportedWeaponFallbacks = new Dictionary<string, SavedWeaponStats>(StringComparer.OrdinalIgnoreCase);
-	private static readonly Dictionary<string, Color> ExportedWeaponLaserColors = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase);
+	private static readonly Dictionary<string, WeaponExportSnapshot> ExportedWeaponFallbacks = new Dictionary<string, WeaponExportSnapshot>(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, EnemyBaseSnapshot> ExportedEnemyFallbacks = new Dictionary<string, EnemyBaseSnapshot>(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, PlayerBaseSnapshot> ExportedPlayerFallbacks = new Dictionary<string, PlayerBaseSnapshot>(StringComparer.OrdinalIgnoreCase);
 
@@ -117,11 +127,11 @@ public static class GameDataRegistry
 		InitialEnemyStats.Clear();
 		InitialPlayerStats.Clear();
 
-		foreach (string path in CollectResourcePaths("res://data/waepons", KnownPlayerWeaponPaths))
+		foreach (string path in CollectResourcePaths("res://data/weapons", KnownPlayerWeaponPaths))
 		{
 			RegisterWeapon(path, forceReload);
 		}
-		foreach (string path in CollectResourcePaths("res://data/waepons/enemies", KnownEnemyWeaponPaths))
+		foreach (string path in CollectResourcePaths("res://data/weapons/enemies", KnownEnemyWeaponPaths))
 		{
 			RegisterWeapon(path, forceReload);
 		}
@@ -139,9 +149,10 @@ public static class GameDataRegistry
 
 	public static WeaponData LoadFreshWeapon(string resourcePath)
 	{
-		if (string.IsNullOrEmpty(resourcePath)) return null;
+		string normalized = GameLogic.NormalizeWeaponResourcePath(resourcePath);
+		if (string.IsNullOrEmpty(normalized)) return null;
 		EnsureVerifiedAtStartup();
-		return GetOrLoadCached(resourcePath, CachedWeapons);
+		return GetOrLoadCached(normalized, CachedWeapons);
 	}
 
 	public static PlayerData LoadFreshPlayer(string resourcePath)
@@ -177,12 +188,12 @@ public static class GameDataRegistry
 	{
 		return enemy switch
 		{
-			OrcWarrior => "res://data/waepons/enemies/orc_melee.tres",
-			Chort => "res://data/waepons/enemies/orc_melee.tres",
-			BigDemon => "res://data/waepons/enemies/orc_melee.tres",
-			Archer => "res://data/waepons/enemies/archer_bow.tres",
-			DarkCultist => "res://data/waepons/enemies/cultist_staff.tres",
-			Ghost => "res://data/waepons/enemies/ghost.tres",
+			OrcWarrior => "res://data/weapons/enemies/orc_melee.tres",
+			Chort => "res://data/weapons/enemies/orc_melee.tres",
+			BigDemon => "res://data/weapons/enemies/orc_melee.tres",
+			Archer => "res://data/weapons/enemies/archer_bow.tres",
+			DarkCultist => "res://data/weapons/enemies/cultist_staff.tres",
+			Ghost => "res://data/weapons/enemies/ghost.tres",
 			_ => null
 		};
 	}
@@ -261,8 +272,16 @@ public static class GameDataRegistry
 		{
 			var snap = SaveManager.CaptureWeaponStats(w);
 			snap.AppliedUpgrades = null;
-			ExportedWeaponFallbacks[path] = snap;
-			ExportedWeaponLaserColors[path] = w.LaserColor;
+			ExportedWeaponFallbacks[path] = new WeaponExportSnapshot(
+				w.WeaponName,
+				snap,
+				w.AttackRange,
+				w.Recoil,
+				w.IsAutoAim,
+				w.OrientationOffset,
+				w.FlipOrientationOffset,
+				w.IsRanged,
+				w.LaserColor);
 		}
 
 		if (forceReload)
@@ -290,10 +309,18 @@ public static class GameDataRegistry
 				w.ReloadTime = GetFloat(props, "ReloadTime", 1.5f);
 				w.IsContinuousLaser = GetBool(props, "IsContinuousLaser", false);
 				w.SplashRadius = GetFloat(props, "SplashRadius", 26.0f);
-				w.LaserColor = GetColor(props, "LaserColor", ExportedWeaponLaserColors.TryGetValue(path, out var lc) ? lc : new Color(0.25f, 0.92f, 1.0f, 1.0f));
+				w.LaserColor = GetColor(props, "LaserColor", ExportedWeaponFallbacks.TryGetValue(path, out var fbCol) ? fbCol.LaserColor : new Color(0.25f, 0.92f, 1.0f, 1.0f));
 			}
-			else if (ExportedWeaponFallbacks.TryGetValue(path, out var fallback))
+			else if (ExportedWeaponFallbacks.TryGetValue(path, out var fb))
 			{
+				var fallback = fb.Stats;
+				w.WeaponName = fb.WeaponName;
+				w.AttackRange = fb.AttackRange;
+				w.Recoil = fb.Recoil;
+				w.IsAutoAim = fb.IsAutoAim;
+				w.OrientationOffset = fb.OrientationOffset;
+				w.FlipOrientationOffset = fb.FlipOrientationOffset;
+				w.IsRanged = fb.IsRanged;
 				w.Damage = fallback.Damage;
 				w.AttackCooldown = fallback.AttackCooldown;
 				w.MaxAmmo = fallback.MaxAmmo;
@@ -307,7 +334,7 @@ public static class GameDataRegistry
 				if (fallback.AllowMultiHit.HasValue) w.AllowMultiHit = fallback.AllowMultiHit.Value;
 				if (fallback.IsContinuousLaser.HasValue) w.IsContinuousLaser = fallback.IsContinuousLaser.Value;
 				if (fallback.SplashRadius.HasValue) w.SplashRadius = fallback.SplashRadius.Value;
-				if (ExportedWeaponLaserColors.TryGetValue(path, out var lc)) w.LaserColor = lc;
+				w.LaserColor = fb.LaserColor;
 			}
 			w.AppliedUpgrades?.Clear();
 		}

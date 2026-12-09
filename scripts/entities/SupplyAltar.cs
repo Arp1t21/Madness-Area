@@ -22,11 +22,16 @@ public class ShopOffer
 
 	public string GetEffectiveIconPath()
 	{
-		if (!string.IsNullOrEmpty(IconPath) && Godot.FileAccess.FileExists(IconPath))
+		if (!string.IsNullOrEmpty(IconPath) && ResourceLoader.Exists(IconPath))
 		{
 			return IconPath;
 		}
-		string lowerId = Id != null ? Id.ToLower() : "";
+		string relicPath = DungeonVisuals.GetRelicIconPath(Id);
+		if (!string.IsNullOrEmpty(relicPath) && ResourceLoader.Exists(relicPath))
+		{
+			return relicPath;
+		}
+		string lowerId = Id != null ? Id.ToLowerInvariant() : "";
 		if (lowerId == "global_weapon_dmg") return "res://assets/ui/shop_icons/dmg_upgrade.png";
 		if (lowerId == "stat_hp_regen") return "res://assets/ui/shop_icons/hp_regen.png";
 		if (lowerId == "stat_max_mana") return "res://assets/ui/shop_icons/max_mana.png";
@@ -39,7 +44,7 @@ public class ShopOffer
 		if (lowerId == "ability_skill_point" || lowerId == "ability_cooldown") return "res://assets/ui/shop_icons/skill_point.png";
 		if (lowerId == "ability_1_level" || lowerId == "ability_1_power") return "res://assets/ui/shop_icons/ability_q.png";
 		if (lowerId == "ability_2_level" || lowerId == "ability_2_power") return "res://assets/ui/shop_icons/ability_v.png";
-		if (lowerId.StartsWith("armory")) return "res://assets/ui/shop_icons/armory.png";
+		if (lowerId.StartsWith("armory", StringComparison.Ordinal)) return "res://assets/ui/shop_icons/armory.png";
 		if (lowerId == "single_extended_mag") return "res://assets/ui/shop_icons/extended_mag.png";
 		if (lowerId == "single_quickloader") return "res://assets/ui/shop_icons/quickloader.png";
 		if (lowerId == "single_mana_reduction") return "res://assets/ui/shop_icons/mana_reduction.png";
@@ -52,9 +57,13 @@ public class ShopOffer
 		if (lowerId == "single_cleave_edge") return "res://assets/ui/shop_icons/cleave_edge.png";
 
 		string path = $"res://assets/ui/shop_icons/{lowerId}.png";
-		if (Godot.FileAccess.FileExists(path))
+		if (ResourceLoader.Exists(path))
 		{
 			return path;
+		}
+		if (GameLogic.FindRelic(Id) != null)
+		{
+			return "";
 		}
 		return "res://assets/ui/shop_icons/default.png";
 	}
@@ -83,17 +92,17 @@ public partial class SupplyAltar : Area2D, IInteractable
 
 	private static readonly string[] AllShopWeapons = new[]
 	{
-		"res://data/waepons/katana.tres",
-		"res://data/waepons/double_axe.tres",
-		"res://data/waepons/greatsword.tres",
-		"res://data/waepons/knight_sword.tres",
-		"res://data/waepons/hunter_bow.tres",
-		"res://data/waepons/auto_rifle.tres",
-		"res://data/waepons/shotgun.tres",
-		"res://data/waepons/revolver.tres",
-		"res://data/waepons/dagger.tres",
-		"res://data/waepons/magic_staff.tres",
-		"res://data/waepons/laser_cannon.tres"
+		"res://data/weapons/katana.tres",
+		"res://data/weapons/double_axe.tres",
+		"res://data/weapons/greatsword.tres",
+		"res://data/weapons/knight_sword.tres",
+		"res://data/weapons/hunter_bow.tres",
+		"res://data/weapons/auto_rifle.tres",
+		"res://data/weapons/shotgun.tres",
+		"res://data/weapons/revolver.tres",
+		"res://data/weapons/dagger.tres",
+		"res://data/weapons/magic_staff.tres",
+		"res://data/weapons/laser_cannon.tres"
 	};
 
 	public void Setup(Level level)
@@ -154,19 +163,8 @@ public partial class SupplyAltar : Area2D, IInteractable
 		AreaExited += OnAreaExited;
 	}
 
-	private static string GetRelicIconPath(string relicId) => relicId switch
-	{
-		GameLogic.RelicPrismLens => "res://assets/ui/shop_icons/piercing.png",
-		GameLogic.RelicRicochet => "res://assets/ui/shop_icons/velocity_core.png",
-		GameLogic.RelicEmberCore => "res://assets/ui/shop_icons/ability_q.png",
-		GameLogic.RelicVenomCoat => "res://assets/ui/shop_icons/mana_harmony.png",
-		GameLogic.RelicCrimsonEdge => "res://assets/ui/shop_icons/fury_draught.png",
-		GameLogic.RelicChainSpark => "res://assets/ui/shop_icons/multishot.png",
-		GameLogic.RelicFrostAegis => "res://assets/ui/shop_icons/ability_v.png",
-		GameLogic.RelicVampiricFang => "res://assets/ui/shop_icons/crimson_elixir.png",
-		GameLogic.RelicVolatileSigil => "res://assets/ui/shop_icons/impact_core.png",
-		_ => "res://assets/ui/shop_icons/skill_point.png"
-	};
+	private static string GetRelicIconPath(string relicId) =>
+		DungeonVisuals.GetRelicIconPath(relicId) ?? "res://assets/ui/shop_icons/skill_point.png";
 
 	private static ShopOffer CreateRelicOffer(GameLogic.RelicDefinition relic, bool isFreeDraft)
 	{
@@ -207,7 +205,10 @@ public partial class SupplyAltar : Area2D, IInteractable
 		if (!GameLogic.IsMilestoneRelicFloor(floor)) return;
 		if (MilestoneRelicOffers.Count > 0) return;
 
-		var picks = GameLogic.PickRelicChoices(player?.GetRelicIdsList(), n => (int)(GD.Randi() % (uint)n), 3);
+		var shopRng = new RandomNumberGenerator();
+		ulong baseSeed = _level != null ? _level.CurrentFloorSeedValue : 0UL;
+		shopRng.Seed = baseSeed != 0UL ? (baseSeed ^ ((ulong)floor * 0x9E3779B97F4A7C15UL)) : (((ulong)GD.Randi() << 32) | GD.Randi());
+		var picks = GameLogic.PickRelicChoices(player?.GetRelicIdsList(), n => shopRng.RandiRange(0, Math.Max(0, n - 1)), 3);
 		foreach (var relic in picks)
 		{
 			MilestoneRelicOffers.Add(CreateRelicOffer(relic, isFreeDraft: true));
@@ -220,7 +221,12 @@ public partial class SupplyAltar : Area2D, IInteractable
 
 	private void RollFourRandomOffers()
 	{
-		string rolledWeaponPath = AllShopWeapons[GD.Randi() % AllShopWeapons.Length];
+		var shopRng = new RandomNumberGenerator();
+		ulong baseSeed = _level != null ? _level.CurrentFloorSeedValue : 0UL;
+		int floor = _level != null ? _level.CurrentLevelIndex : 1;
+		shopRng.Seed = baseSeed != 0UL ? (baseSeed ^ ((ulong)floor * 0xBF58476D1CE4E5B9UL)) : (((ulong)GD.Randi() << 32) | GD.Randi());
+
+		string rolledWeaponPath = AllShopWeapons[shopRng.RandiRange(0, AllShopWeapons.Length - 1)];
 		string weaponDisplayName = System.IO.Path.GetFileNameWithoutExtension(rolledWeaponPath).Replace("_", " ").ToUpper();
 
 		var generalPool = new List<ShopOffer>
@@ -648,7 +654,7 @@ public partial class SupplyAltar : Area2D, IInteractable
 		}
 
 		var guaranteedSource = compatibleSingleOffers.Count > 0 ? compatibleSingleOffers : singleWeaponPool;
-		int firstSingleIdx = (int)(GD.Randi() % (uint)guaranteedSource.Count);
+		int firstSingleIdx = shopRng.RandiRange(0, guaranteedSource.Count - 1);
 		ShopOffer chosenSingle = guaranteedSource[firstSingleIdx];
 		RolledOffers.Add(chosenSingle);
 		singleWeaponPool.Remove(chosenSingle);
@@ -677,7 +683,7 @@ public partial class SupplyAltar : Area2D, IInteractable
 		{
 			if (!string.IsNullOrEmpty(mOffer?.Id)) excludedRelics.Add(mOffer.Id);
 		}
-		var shopRelicPicks = GameLogic.PickRelicChoices(excludedRelics, n => (int)(GD.Randi() % (uint)n), 2);
+		var shopRelicPicks = GameLogic.PickRelicChoices(excludedRelics, n => shopRng.RandiRange(0, Math.Max(0, n - 1)), 2);
 		foreach (var relic in shopRelicPicks)
 		{
 			combinedPool.Add(CreateRelicOffer(relic, isFreeDraft: false));
@@ -685,7 +691,7 @@ public partial class SupplyAltar : Area2D, IInteractable
 
 		while (RolledOffers.Count < 4 && combinedPool.Count > 0)
 		{
-			int idx = (int)(GD.Randi() % (uint)combinedPool.Count);
+			int idx = shopRng.RandiRange(0, combinedPool.Count - 1);
 			RolledOffers.Add(combinedPool[idx]);
 			combinedPool.RemoveAt(idx);
 		}
@@ -819,6 +825,8 @@ public partial class SupplyShopOverlay : CanvasLayer
 	private Control _weaponChoiceModal;
 	private Label _titleLabel;
 	private HBoxContainer _cardsHBox;
+	private Panel _shopPanel;
+	private VBoxContainer _shopVBox;
 	private bool _showingMilestoneDraft = false;
 	private readonly List<OfferCardUI> _offerCards = new();
 
@@ -857,21 +865,22 @@ public partial class SupplyShopOverlay : CanvasLayer
 		vig.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
 		_rootControl.AddChild(vig);
 
-		var panel = new Panel();
-		Vector2 panelSize = new Vector2(880, 492);
-		panel.Size = panelSize;
-		panel.Position = (rootSize - panelSize) / 2.0f;
-		_rootControl.AddChild(panel);
+		_shopPanel = new Panel();
+		_rootControl.AddChild(_shopPanel);
 
 		var panelStyle = DungeonVisuals.CreatePanelStyle(
 			DungeonVisuals.ObsidianDeep, DungeonVisuals.BrassGold, 2, 6, 12);
-		panel.AddThemeStyleboxOverride("panel", panelStyle);
+		_shopPanel.AddThemeStyleboxOverride("panel", panelStyle);
 
-		var vbox = new VBoxContainer();
-		vbox.Position = new Vector2(18, 12);
-		vbox.Size = new Vector2(panelSize.X - 36, panelSize.Y - 24);
-		vbox.AddThemeConstantOverride("separation", 6);
-		panel.AddChild(vbox);
+		_shopVBox = new VBoxContainer();
+		_shopVBox.AddThemeConstantOverride("separation", 6);
+		_shopPanel.AddChild(_shopVBox);
+		var vbox = _shopVBox;
+		UpdateShopPanelLayout();
+		if (GetViewport() != null)
+		{
+			GetViewport().SizeChanged += UpdateShopPanelLayout;
+		}
 
 		_font = GameResourceCache.GetSilverFont();
 		_boldCardFont = GameResourceCache.CreateFontVariation(_font, embolden: 0.24f, spacingGlyph: 1);
@@ -932,11 +941,11 @@ public partial class SupplyShopOverlay : CanvasLayer
 		closeBtn.Pressed += CloseShop;
 		bottomHBox.AddChild(closeBtn);
 
-		DungeonVisuals.AttachFrameAccent(panel, DungeonVisuals.BrassGold, 6);
+		DungeonVisuals.AttachFrameAccent(_shopPanel, DungeonVisuals.BrassGold, 6);
 
 		RefreshUI();
 		MainMenu.ConnectButtonSounds(this);
-		DungeonVisuals.AnimateModalOpen(panel, bgOverlay);
+		DungeonVisuals.AnimateModalOpen(_shopPanel, bgOverlay);
 	}
 
 	private void RebuildDisplayedOffers()
@@ -1068,14 +1077,10 @@ public partial class SupplyShopOverlay : CanvasLayer
 		iconRect.TextureFilter = CanvasItem.TextureFilterEnum.Nearest;
 
 		string iconPath = offer.GetEffectiveIconPath();
-		Texture2D tex = null;
-		if (!string.IsNullOrEmpty(iconPath) && ResourceLoader.Exists(iconPath))
-		{
-			tex = GD.Load<Texture2D>(iconPath);
-		}
+		Texture2D tex = DungeonVisuals.LoadCachedUiTexture(iconPath);
 		if (tex == null && GameLogic.FindRelic(offer.Id) != null)
 		{
-			tex = DungeonVisuals.GetRelicIconTexture(offer.Id);
+			tex = DungeonVisuals.ResolveRelicDisplayIcon(offer.Id);
 		}
 		if (tex != null)
 		{
@@ -1240,6 +1245,7 @@ public partial class SupplyShopOverlay : CanvasLayer
 
 		float healDelta = Mathf.Max(0.0f, _player.CurrentHealth - hpBefore);
 		_player.CoinCount -= effectiveCost;
+		_player.NotifyCoopCoinsSpent(effectiveCost);
 		if (!offer.IsFreeDraftOffer)
 		{
 			_player.RecordShopPurchase(offer.Id);
@@ -1481,6 +1487,31 @@ public partial class SupplyShopOverlay : CanvasLayer
 					card.BuyButton.AddThemeColorOverride("font_disabled_color", disabledTextCol);
 				}
 			}
+		}
+	}
+
+	public override void _ExitTree()
+	{
+		if (GetViewport() != null)
+		{
+			GetViewport().SizeChanged -= UpdateShopPanelLayout;
+		}
+	}
+
+	private void UpdateShopPanelLayout()
+	{
+		var vp = GetViewport();
+		if (vp == null || !GodotObject.IsInstanceValid(_shopPanel)) return;
+		Vector2 rootSize = vp.GetVisibleRect().Size;
+		Vector2 panelSize = new Vector2(
+			Mathf.Clamp(rootSize.X - 24.0f, 640.0f, 880.0f),
+			Mathf.Clamp(rootSize.Y - 20.0f, 380.0f, 492.0f));
+		_shopPanel.Size = panelSize;
+		_shopPanel.Position = (rootSize - panelSize) * 0.5f;
+		if (GodotObject.IsInstanceValid(_shopVBox))
+		{
+			_shopVBox.Position = new Vector2(18, 12);
+			_shopVBox.Size = new Vector2(panelSize.X - 36, panelSize.Y - 24);
 		}
 	}
 

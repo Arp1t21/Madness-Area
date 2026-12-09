@@ -36,10 +36,7 @@ public partial class RangedWeaponVisual : Node2D
 
 		if (UseSmartFlip) {
 			// ГИСТЕРЕЗИС (Предотвращение дребезга)
-			float absAngleDeg = Mathf.Abs(Mathf.RadToDeg(angleToOwner));
-			
-			if (absAngleDeg > 100) isLeft = true;
-			else if (absAngleDeg < 80) isLeft = false;
+			isLeft = GameLogic.ResolveWeaponFlipH(angleToOwner, currentFlip);
 			
 			// Зеркалим по Y, чтобы пушка не была вверх ногами
 			Vector2 s = Scale;

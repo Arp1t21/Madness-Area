@@ -153,7 +153,7 @@ tracks/4/keys = {
 "times": PackedFloat32Array(0),
 "transitions": PackedFloat32Array(1),
 "update": 1,
-"values": [true]
+"values": [false]
 }
 tracks/5/type = "value"
 tracks/5/imported = false
@@ -195,6 +195,7 @@ OrientationOffset = 0.0
 Mode = 2
 
 [node name="WeaponSlashSprite" type="Sprite2D" parent="."]
+visible = false
 position = Vector2(-7, -13.000002)
 rotation = -0.61086524
 texture = ExtResource("1_8ukf4")

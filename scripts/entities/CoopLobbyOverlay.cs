@@ -22,6 +22,14 @@ public partial class CoopLobbyOverlay : Control
 	private VBoxContainer _partyListBox;
 	private Label _statusLabel;
 	private Button _actionBtn;
+	private Label _titleLabel;
+	private Panel _leftPanel;
+	private Panel _rightPanel;
+	private Button _backBtn;
+	private HBoxContainer _nameRow;
+	private Label _heroHeader;
+	private GridContainer _heroGrid;
+	private Label _partyHeader;
 	private readonly Button[] _heroButtons = new Button[4];
 	private static readonly string[] HeroNames = { "Knight", "Magician", "Rogue", "Berserker" };
 	private static readonly Color[] HeroAccents =
@@ -68,7 +76,7 @@ public partial class CoopLobbyOverlay : Control
 		vig.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
 		AddChild(vig);
 
-		var title = new Label
+		_titleLabel = new Label
 		{
 			Text = "CO-OP DUNGEON LOBBY (2-4 PLAYERS)",
 			HorizontalAlignment = HorizontalAlignment.Center,
@@ -76,11 +84,11 @@ public partial class CoopLobbyOverlay : Control
 			Position = new Vector2(0, 14),
 			Size = new Vector2(W, 44)
 		};
-		title.AddThemeFontOverride("font", _titleFont);
-		title.AddThemeFontSizeOverride("font_size", 42);
-		title.AddThemeColorOverride("font_color", DungeonVisuals.ArcaneCyan);
-		DungeonVisuals.ApplyPixelOutline(title, 3);
-		AddChild(title);
+		_titleLabel.AddThemeFontOverride("font", _titleFont);
+		_titleLabel.AddThemeFontSizeOverride("font_size", 42);
+		_titleLabel.AddThemeColorOverride("font_color", DungeonVisuals.ArcaneCyan);
+		DungeonVisuals.ApplyPixelOutline(_titleLabel, 3);
+		AddChild(_titleLabel);
 
 		float contentTop = 68.0f;
 		float contentH = Mathf.Max(260.0f, H - 134.0f);
@@ -88,24 +96,24 @@ public partial class CoopLobbyOverlay : Control
 		float rightX = 28.0f + leftW + 16.0f;
 		float rightW = Mathf.Max(260.0f, W - rightX - 28.0f);
 
-		var leftPanel = CreateFramedPanel(new Vector2(28.0f, contentTop), new Vector2(leftW, contentH), DungeonVisuals.BrassDim);
-		AddChild(leftPanel);
-		BuildLeftColumn(leftPanel, leftW, contentH);
+		_leftPanel = CreateFramedPanel(new Vector2(28.0f, contentTop), new Vector2(leftW, contentH), DungeonVisuals.BrassDim);
+		AddChild(_leftPanel);
+		BuildLeftColumn(_leftPanel, leftW, contentH);
 
-		var rightPanel = CreateFramedPanel(new Vector2(rightX, contentTop), new Vector2(rightW, contentH), DungeonVisuals.ArcaneCyan.Darkened(0.35f));
-		AddChild(rightPanel);
-		BuildRightColumn(rightPanel, rightW, contentH);
+		_rightPanel = CreateFramedPanel(new Vector2(rightX, contentTop), new Vector2(rightW, contentH), DungeonVisuals.ArcaneCyan.Darkened(0.35f));
+		AddChild(_rightPanel);
+		BuildRightColumn(_rightPanel, rightW, contentH);
 
-		var backBtn = new Button
+		_backBtn = new Button
 		{
 			Text = "< BACK",
 			Position = new Vector2(28.0f, H - 56.0f),
 			CustomMinimumSize = new Vector2(146, 40),
 			Size = new Vector2(146, 40)
 		};
-		DungeonVisuals.StyleButton(backBtn, DungeonVisuals.IronBorder.Lightened(0.35f), _titleFont, 26, 5);
-		backBtn.Pressed += CloseOverlay;
-		AddChild(backBtn);
+		DungeonVisuals.StyleButton(_backBtn, DungeonVisuals.IronBorder.Lightened(0.35f), _titleFont, 26, 5);
+		_backBtn.Pressed += CloseOverlay;
+		AddChild(_backBtn);
 
 		_actionBtn = new Button
 		{
@@ -127,6 +135,10 @@ public partial class CoopLobbyOverlay : Control
 			NetworkManager.Instance.ConnectionFailed += RefreshUI;
 			NetworkManager.Instance.ServerDisconnected += RefreshUI;
 		}
+		if (GetViewport() != null)
+		{
+			GetViewport().SizeChanged += OnViewportResized;
+		}
 
 		RefreshUI();
 		MainMenu.ConnectButtonSounds(this);
@@ -134,6 +146,10 @@ public partial class CoopLobbyOverlay : Control
 
 	public override void _ExitTree()
 	{
+		if (GetViewport() != null)
+		{
+			GetViewport().SizeChanged -= OnViewportResized;
+		}
 		if (NetworkManager.Instance != null)
 		{
 			NetworkManager.Instance.LobbyUpdated -= RefreshUI;
@@ -162,23 +178,23 @@ public partial class CoopLobbyOverlay : Control
 		float pad = 16.0f;
 		float innerW = w - pad * 2.0f;
 
-		var nameRow = new HBoxContainer
+		_nameRow = new HBoxContainer
 		{
 			Position = new Vector2(pad, 14),
 			Size = new Vector2(innerW, 30)
 		};
-		nameRow.AddThemeConstantOverride("separation", 10);
-		parent.AddChild(nameRow);
+		_nameRow.AddThemeConstantOverride("separation", 10);
+		parent.AddChild(_nameRow);
 
 		var nameLbl = CreateLabel("YOUR NAME:", 20, DungeonVisuals.Parchment);
 		nameLbl.CustomMinimumSize = new Vector2(115, 28);
-		nameRow.AddChild(nameLbl);
+		_nameRow.AddChild(nameLbl);
 
 		_nameInput = CreateStyledInput(SettingsManager.CoopPlayerName, innerW - 125);
 		_nameInput.MaxLength = 14;
 		_nameInput.FocusExited += SaveCoopNameSetting;
 		_nameInput.TextSubmitted += _ => SaveCoopNameSetting();
-		nameRow.AddChild(_nameInput);
+		_nameRow.AddChild(_nameInput);
 
 		// Connection form (shown while disconnected)
 		_connectSection = new VBoxContainer
@@ -261,21 +277,21 @@ public partial class CoopLobbyOverlay : Control
 		_sessionSection.AddChild(leaveBtn);
 
 		// Hero selection grid
-		float heroTop = Mathf.Max(228.0f, h - 134.0f);
-		var heroHeader = CreateLabel("SELECT YOUR HERO", 20, DungeonVisuals.BrassGold);
-		heroHeader.Position = new Vector2(pad, heroTop - 28.0f);
-		heroHeader.Size = new Vector2(innerW, 24);
-		parent.AddChild(heroHeader);
+		float heroTop = Mathf.Max(252.0f, h - 128.0f);
+		_heroHeader = CreateLabel("SELECT YOUR HERO", 20, DungeonVisuals.BrassGold);
+		_heroHeader.Position = new Vector2(pad, heroTop - 26.0f);
+		_heroHeader.Size = new Vector2(innerW, 24);
+		parent.AddChild(_heroHeader);
 
-		var heroGrid = new GridContainer
+		_heroGrid = new GridContainer
 		{
 			Columns = 2,
 			Position = new Vector2(pad, heroTop),
 			Size = new Vector2(innerW, 92)
 		};
-		heroGrid.AddThemeConstantOverride("h_separation", 8);
-		heroGrid.AddThemeConstantOverride("v_separation", 8);
-		parent.AddChild(heroGrid);
+		_heroGrid.AddThemeConstantOverride("h_separation", 8);
+		_heroGrid.AddThemeConstantOverride("v_separation", 8);
+		parent.AddChild(_heroGrid);
 
 		for (int i = 0; i < 4; i++)
 		{
@@ -287,7 +303,7 @@ public partial class CoopLobbyOverlay : Control
 				SizeFlagsHorizontal = SizeFlags.ExpandFill
 			};
 			btn.Pressed += () => OnHeroSelected(HeroNames[idx]);
-			heroGrid.AddChild(btn);
+			_heroGrid.AddChild(btn);
 			_heroButtons[i] = btn;
 		}
 	}
@@ -297,10 +313,10 @@ public partial class CoopLobbyOverlay : Control
 		float pad = 16.0f;
 		float innerW = w - pad * 2.0f;
 
-		var partyHeader = CreateLabel("PARTY ROSTER (MAX 4)", 24, DungeonVisuals.BrassGold);
-		partyHeader.Position = new Vector2(pad, 14);
-		partyHeader.Size = new Vector2(innerW, 28);
-		parent.AddChild(partyHeader);
+		_partyHeader = CreateLabel("PARTY ROSTER (MAX 4)", 24, DungeonVisuals.BrassGold);
+		_partyHeader.Position = new Vector2(pad, 14);
+		_partyHeader.Size = new Vector2(innerW, 28);
+		parent.AddChild(_partyHeader);
 
 		_partyListBox = new VBoxContainer
 		{
@@ -417,11 +433,72 @@ public partial class CoopLobbyOverlay : Control
 		RefreshUI();
 	}
 
+	private void OnViewportResized()
+	{
+		var vp = GetViewport();
+		if (vp == null) return;
+		Vector2 viewSize = vp.GetVisibleRect().Size;
+		float W = viewSize.X;
+		float H = viewSize.Y;
+		float contentTop = 68.0f;
+		float contentH = Mathf.Max(348.0f, H - 134.0f);
+		float leftW = Mathf.Clamp(W * 0.48f, 340.0f, 480.0f);
+		float rightX = 28.0f + leftW + 16.0f;
+		float rightW = Mathf.Max(260.0f, W - rightX - 28.0f);
+		float pad = 16.0f;
+
+		if (IsInstanceValid(_titleLabel)) _titleLabel.Size = new Vector2(W, 44);
+		if (IsInstanceValid(_leftPanel))
+		{
+			_leftPanel.Position = new Vector2(28.0f, contentTop);
+			_leftPanel.Size = new Vector2(leftW, contentH);
+			float innerW = leftW - pad * 2.0f;
+			if (IsInstanceValid(_nameRow)) _nameRow.Size = new Vector2(innerW, 30);
+			if (IsInstanceValid(_connectSection)) _connectSection.Size = new Vector2(innerW, 166);
+			if (IsInstanceValid(_sessionSection)) _sessionSection.Size = new Vector2(innerW, 110);
+			float heroTop = Mathf.Max(252.0f, contentH - 128.0f);
+			if (IsInstanceValid(_heroHeader))
+			{
+				_heroHeader.Position = new Vector2(pad, heroTop - 26.0f);
+				_heroHeader.Size = new Vector2(innerW, 24);
+			}
+			if (IsInstanceValid(_heroGrid))
+			{
+				_heroGrid.Position = new Vector2(pad, heroTop);
+				_heroGrid.Size = new Vector2(innerW, 92);
+			}
+		}
+		if (IsInstanceValid(_rightPanel))
+		{
+			_rightPanel.Position = new Vector2(rightX, contentTop);
+			_rightPanel.Size = new Vector2(rightW, contentH);
+			float innerW = rightW - pad * 2.0f;
+			if (IsInstanceValid(_partyHeader)) _partyHeader.Size = new Vector2(innerW, 28);
+			if (IsInstanceValid(_partyListBox)) _partyListBox.Size = new Vector2(innerW, contentH - 118.0f);
+			if (IsInstanceValid(_statusLabel))
+			{
+				_statusLabel.Position = new Vector2(pad, contentH - 54.0f);
+				_statusLabel.Size = new Vector2(innerW, 42);
+			}
+		}
+		if (IsInstanceValid(_backBtn)) _backBtn.Position = new Vector2(28.0f, H - 56.0f);
+		if (IsInstanceValid(_actionBtn)) _actionBtn.Position = new Vector2(W - 258.0f, H - 56.0f);
+	}
+
 	private void OnHeroSelected(string heroName)
 	{
+		var nm = NetworkManager.Instance;
+		if (nm != null && nm.IsCoopSession && nm.ConnectionState == NetworkManager.SessionConnectionState.Connecting)
+		{
+			return;
+		}
 		_localHero = heroName;
-		NetworkManager.Instance?.SelectCharacter(heroName);
-		RefreshHeroButtons();
+		if (nm != null && nm.IsCoopSession && !nm.IsHost)
+		{
+			_localReady = false;
+		}
+		nm?.SelectCharacter(heroName);
+		RefreshUI();
 	}
 
 	private void OnActionPressed()
@@ -458,13 +535,38 @@ public partial class CoopLobbyOverlay : Control
 
 	private static string GetPrimaryLanIp()
 	{
+		string bestIp = "127.0.0.1";
+		int bestScore = -1;
 		foreach (string addr in IP.GetLocalAddresses())
 		{
 			if (string.IsNullOrEmpty(addr) || addr.Contains(':')) continue;
 			if (addr == "127.0.0.1" || addr.StartsWith("169.254.", StringComparison.Ordinal)) continue;
-			return addr;
+
+			int score = 1;
+			bool endsWithHostGateway = addr.EndsWith(".1", StringComparison.Ordinal);
+			if (addr.StartsWith("192.168.", StringComparison.Ordinal))
+			{
+				// Deprioritize VirtualBox/VMware host-only adapters (commonly 192.168.56.1, etc.)
+				score = endsWithHostGateway ? 30 : 100;
+			}
+			else if (addr.StartsWith("10.", StringComparison.Ordinal))
+			{
+				score = endsWithHostGateway ? 25 : 85;
+			}
+			else if (addr.StartsWith("172.", StringComparison.Ordinal))
+			{
+				string[] octets = addr.Split('.');
+				bool isPrivate172 = octets.Length == 4 && int.TryParse(octets[1], out int second) && second >= 16 && second <= 31;
+				score = isPrivate172 ? (endsWithHostGateway ? 15 : 65) : 10;
+			}
+
+			if (score > bestScore)
+			{
+				bestScore = score;
+				bestIp = addr;
+			}
 		}
-		return "127.0.0.1";
+		return bestIp;
 	}
 
 	private void RefreshUI()
@@ -475,12 +577,13 @@ public partial class CoopLobbyOverlay : Control
 		bool isConnecting = inSession && nm.ConnectionState == NetworkManager.SessionConnectionState.Connecting;
 		bool isConnected = inSession && nm.ConnectionState == NetworkManager.SessionConnectionState.Connected;
 
-		if (isConnected && !isHost)
+		if (isConnected)
 		{
 			var me = nm.GetLobbyPlayer(nm.LocalPeerId);
 			if (me != null)
 			{
-				_localReady = me.IsReady;
+				if (!isHost) _localReady = me.IsReady;
+				if (!string.IsNullOrEmpty(me.CharacterName)) _localHero = me.CharacterName;
 			}
 		}
 
@@ -527,10 +630,13 @@ public partial class CoopLobbyOverlay : Control
 
 	private void RefreshHeroButtons()
 	{
+		var nm = NetworkManager.Instance;
+		bool isConnecting = nm != null && nm.IsCoopSession && nm.ConnectionState == NetworkManager.SessionConnectionState.Connecting;
 		for (int i = 0; i < _heroButtons.Length; i++)
 		{
 			var btn = _heroButtons[i];
 			if (!IsInstanceValid(btn)) continue;
+			btn.Disabled = isConnecting;
 			bool selected = string.Equals(HeroNames[i], _localHero, StringComparison.OrdinalIgnoreCase);
 			Color accent = HeroAccents[i];
 			Color bg = selected

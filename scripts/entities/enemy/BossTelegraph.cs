@@ -93,10 +93,13 @@ public partial class TelegraphCircleNode : Node2D
 
 public partial class TelegraphConeNode : Node2D
 {
+	private const int Steps = 16;
 	private readonly float _range;
 	private readonly float _halfAngle;
 	private readonly float _duration;
 	private readonly Color _color;
+	private readonly Vector2[] _fullPts = new Vector2[Steps + 2];
+	private readonly Vector2[] _fillPts = new Vector2[Steps + 2];
 	private float _elapsed = 0.0f;
 
 	public TelegraphConeNode() { }
@@ -127,22 +130,19 @@ public partial class TelegraphConeNode : Node2D
 	public override void _Draw()
 	{
 		float p = Mathf.Clamp(_elapsed / Mathf.Max(0.01f, _duration), 0.0f, 1.0f);
-		const int steps = 16;
-		var fullPts = new Vector2[steps + 2];
-		var fillPts = new Vector2[steps + 2];
-		fullPts[0] = Vector2.Zero;
-		fillPts[0] = Vector2.Zero;
-		for (int i = 0; i <= steps; i++)
+		_fullPts[0] = Vector2.Zero;
+		_fillPts[0] = Vector2.Zero;
+		for (int i = 0; i <= Steps; i++)
 		{
-			float ang = -_halfAngle + (2.0f * _halfAngle) * (i / (float)steps);
+			float ang = -_halfAngle + (2.0f * _halfAngle) * (i / (float)Steps);
 			Vector2 u = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang));
-			fullPts[i + 1] = u * _range;
-			fillPts[i + 1] = u * (_range * p);
+			_fullPts[i + 1] = u * _range;
+			_fillPts[i + 1] = u * (_range * p);
 		}
-		DrawColoredPolygon(fullPts, new Color(_color.R, _color.G, _color.B, 0.13f));
-		DrawColoredPolygon(fillPts, new Color(_color.R, _color.G, _color.B, 0.28f));
-		DrawLine(Vector2.Zero, fullPts[1], new Color(_color.R, _color.G, _color.B, 0.85f), 1.5f);
-		DrawLine(Vector2.Zero, fullPts[steps + 1], new Color(_color.R, _color.G, _color.B, 0.85f), 1.5f);
-		DrawArc(Vector2.Zero, _range, -_halfAngle, _halfAngle, steps, new Color(_color.R, _color.G, _color.B, 0.88f), 1.6f);
+		DrawColoredPolygon(_fullPts, new Color(_color.R, _color.G, _color.B, 0.13f));
+		DrawColoredPolygon(_fillPts, new Color(_color.R, _color.G, _color.B, 0.28f));
+		DrawLine(Vector2.Zero, _fullPts[1], new Color(_color.R, _color.G, _color.B, 0.85f), 1.5f);
+		DrawLine(Vector2.Zero, _fullPts[Steps + 1], new Color(_color.R, _color.G, _color.B, 0.85f), 1.5f);
+		DrawArc(Vector2.Zero, _range, -_halfAngle, _halfAngle, Steps, new Color(_color.R, _color.G, _color.B, 0.88f), 1.6f);
 	}
 }

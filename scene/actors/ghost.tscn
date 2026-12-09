@@ -5,7 +5,7 @@
 [ext_resource type="Resource" uid="uid://c7q0xm2or6j1t" path="res://data/enemies/ghost.tres" id="2_config"]
 [ext_resource type="Texture2D" uid="uid://d4lvaosdab66e" path="res://assets/sprites/ghost_tiny_zombie/tiny_zombie_idle_anim_f1.png" id="2_yglqh"]
 [ext_resource type="Texture2D" uid="uid://cm4ceinjck6km" path="res://assets/sprites/ghost_tiny_zombie/tiny_zombie_idle_anim_f2.png" id="3_swvra"]
-[ext_resource type="Resource" uid="uid://df3157ckmg7ty" path="res://data/waepons/enemies/ghost.tres" id="3_weapon"]
+[ext_resource type="Resource" uid="uid://df3157ckmg7ty" path="res://data/weapons/enemies/ghost.tres" id="3_weapon"]
 [ext_resource type="Texture2D" uid="uid://c5pfyh23i8xts" path="res://assets/sprites/ghost_tiny_zombie/tiny_zombie_idle_anim_f3.png" id="4_onnua"]
 [ext_resource type="Texture2D" uid="uid://c8e8adgfjk2kk" path="res://assets/sprites/ghost_tiny_zombie/tiny_zombie_run_anim_f0.png" id="5_7yk14"]
 [ext_resource type="Texture2D" uid="uid://bh5biwjoyqhmb" path="res://assets/sprites/ghost_tiny_zombie/tiny_zombie_run_anim_f1.png" id="6_524ah"]

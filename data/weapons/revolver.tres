@@ -12,6 +12,7 @@ script = ExtResource("3_n10iw")
 WeaponName = "Revolver"
 Damage = 13
 AttackCooldown = 0.6
+AttackRange = 260.0
 KnockbackForce = 0.5
 ManaCost = 3.0
 AttackSound = ExtResource("1_et1bg")

@@ -17,17 +17,29 @@ public partial class Coin : PickupItem
 
 	protected override void ApplyPickupEffect(Player player)
 	{
+		// В кооперативе начисление выполняется синхронно в OnCollectedBroadcast через единый RpcFinishPickup (без N*M RPC шторма)
 		if (NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession)
 		{
-			if (NetworkManager.Instance.IsServerAuthority && player?.GetTree() != null)
-			{
-				foreach (var p in NetworkManager.GetAllPlayers(player.GetTree()))
-				{
-					p.Rpc(nameof(Player.RpcGrantCoins), 1);
-				}
-			}
 			return;
 		}
-		player.CoinCount++;
+		if (player != null)
+		{
+			player.CoinCount++;
+		}
+	}
+
+	protected override void OnCollectedBroadcast(Player collector)
+	{
+		if (NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession)
+		{
+			var tree = GetTree();
+			if (tree != null)
+			{
+				foreach (var p in NetworkManager.GetAllPlayers(tree))
+				{
+					p.CoinCount = Mathf.Max(0, p.CoinCount + 1);
+				}
+			}
+		}
 	}
 }

@@ -10,6 +10,9 @@ public partial class Ghost : Enemy
 	public override void _Ready()
 	{
 		base._Ready();
+		// Призрак парит сквозь других мобов и игроков, оставаясь внутри внешних стен карты
+		CollisionLayer = 64;
+		CollisionMask = 1;
 		if (_sprite != null)
 		{
 			_hitFlashMat = null;

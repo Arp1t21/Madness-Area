@@ -12,6 +12,7 @@ script = ExtResource("5_script")
 WeaponName = "Auto Rifle"
 Damage = 6
 AttackCooldown = 0.17
+AttackRange = 240.0
 KnockbackForce = 0.2
 Recoil = 0.7
 ManaCost = 2.0

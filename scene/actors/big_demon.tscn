@@ -2,7 +2,7 @@
 
 [ext_resource type="Script" uid="uid://d0vuprtfjp5ng" path="res://scripts/entities/enemy/BigDemon.cs" id="1_script"]
 [ext_resource type="Resource" uid="uid://cl508madjxa70" path="res://data/enemies/big_demon.tres" id="2_config"]
-[ext_resource type="Resource" uid="uid://cfo6n8hy8q0ow" path="res://data/waepons/enemies/orc_melee.tres" id="3_weapon"]
+[ext_resource type="Resource" uid="uid://cfo6n8hy8q0ow" path="res://data/weapons/enemies/orc_melee.tres" id="3_weapon"]
 [ext_resource type="Texture2D" uid="uid://bc3xe0aip7m08" path="res://assets/objects/0x72_DungeonTilesetII_v1.7.png" id="4_atlas"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_idle0"]

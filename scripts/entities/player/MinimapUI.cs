@@ -28,10 +28,30 @@ public partial class MinimapUI : Panel
 	private GameLogic.FloorEventType _lastEvent = GameLogic.FloorEventType.None;
 
 	private bool[] _explored;
+	private byte[] _fogBytes;
 	private Image _fogImage;
 	private ImageTexture _fogTexture;
 	private readonly Dictionary<ulong, Vector2I> _lastPlayerCells = new Dictionary<ulong, Vector2I>();
-	private readonly List<Player> _playersScratch = new List<Player>(4);
+	private float _pickupScanTimer = 0.0f;
+	private Vector2 _lastDrawnLocalPos = new Vector2(-9999f, -9999f);
+	private Vector2 _lastDrawnAimDir = Vector2.Zero;
+	private bool _lastDrawnLocalDead = false;
+	private int _lastDrawnTeammateHash = int.MinValue;
+	private int _lastDrawnWeaponPulseStep = int.MinValue;
+	private int _lastDrawnWeaponCount = -1;
+
+	private static readonly byte[] RgbaFloor = ColorToRgbaBytes(FogFloorColor);
+	private static readonly byte[] RgbaFloorAlt = ColorToRgbaBytes(FogFloorAltColor);
+	private static readonly byte[] RgbaWall = ColorToRgbaBytes(FogWallColor);
+	private static readonly byte[] RgbaColumn = ColorToRgbaBytes(FogColumnColor);
+
+	private static byte[] ColorToRgbaBytes(Color c) => new byte[]
+	{
+		(byte)Mathf.Clamp(Mathf.RoundToInt(c.R * 255.0f), 0, 255),
+		(byte)Mathf.Clamp(Mathf.RoundToInt(c.G * 255.0f), 0, 255),
+		(byte)Mathf.Clamp(Mathf.RoundToInt(c.B * 255.0f), 0, 255),
+		(byte)Mathf.Clamp(Mathf.RoundToInt(c.A * 255.0f), 0, 255)
+	};
 
 	internal Level.MinimapLayoutData CurrentLayout => _layout;
 	internal ImageTexture FogTexture => _fogTexture;
@@ -146,19 +166,9 @@ public partial class MinimapUI : Panel
 			_lastRevealRadius = revealRadius;
 		}
 
-		// Collect players (works in both solo and co-op)
-		_playersScratch.Clear();
+		// Collect players via frame-cached NetworkManager helper (zero per-frame group marshaling)
 		var tree = GetTree();
-		if (tree != null)
-		{
-			foreach (Node node in tree.GetNodesInGroup("Player"))
-			{
-				if (node is Player p && GodotObject.IsInstanceValid(p) && !p.IsQueuedForDeletion())
-				{
-					_playersScratch.Add(p);
-				}
-			}
-		}
+		var allPlayers = NetworkManager.GetAllPlayers(tree);
 
 		bool fogDirty = false;
 		HasLocalPlayer = false;
@@ -169,8 +179,9 @@ public partial class MinimapUI : Panel
 			? localPlayer
 			: null;
 
-		foreach (Player p in _playersScratch)
+		for (int i = 0; i < allPlayers.Count; i++)
 		{
+			Player p = allPlayers[i];
 			bool isLocal = resolvedLocal != null ? (p == resolvedLocal) : p.IsLocalPlayer;
 			bool dead = p.IsDead || p.CurrentHealth <= 0.0f;
 			Vector2 mapPos = _cachedLevel.WorldToMapCellFloat(p.GlobalPosition);
@@ -206,26 +217,32 @@ public partial class MinimapUI : Panel
 			}
 		}
 
-		if (fogDirty)
+		if (fogDirty && _fogBytes != null)
 		{
+			_fogImage.SetData(_layout.Width, _layout.Height, false, Image.Format.Rgba8, _fogBytes);
 			_fogTexture.Update(_fogImage);
 		}
 
-		// Collect dropped weapons ONLY if their tile has been revealed in fog of war
-		DroppedWeaponMarkers.Clear();
-		if (tree != null)
+		// Refresh dropped weapon markers at 8 Hz (or immediately on fog reveal) instead of every frame
+		_pickupScanTimer -= (float)GetProcessDeltaTime();
+		if (fogDirty || _pickupScanTimer <= 0.0f)
 		{
-			foreach (Node node in tree.GetNodesInGroup("WeaponPickup"))
+			_pickupScanTimer = 0.125f;
+			DroppedWeaponMarkers.Clear();
+			if (tree != null)
 			{
-				if (node is WeaponPickup pickup &&
-					GodotObject.IsInstanceValid(pickup) &&
-					!pickup.IsQueuedForDeletion() &&
-					pickup.WeaponToGive != null)
+				foreach (Node node in tree.GetNodesInGroup("WeaponPickup"))
 				{
-					Vector2I cell = _cachedLevel.WorldToMapCell(pickup.GlobalPosition);
-					if (IsCellExplored(cell.X, cell.Y))
+					if (node is WeaponPickup pickup &&
+						GodotObject.IsInstanceValid(pickup) &&
+						!pickup.IsQueuedForDeletion() &&
+						pickup.WeaponToGive != null)
 					{
-						DroppedWeaponMarkers.Add(_cachedLevel.WorldToMapCellFloat(pickup.GlobalPosition));
+						Vector2I cell = _cachedLevel.WorldToMapCell(pickup.GlobalPosition);
+						if (IsCellExplored(cell.X, cell.Y))
+						{
+							DroppedWeaponMarkers.Add(_cachedLevel.WorldToMapCellFloat(pickup.GlobalPosition));
+						}
 					}
 				}
 			}
@@ -233,7 +250,34 @@ public partial class MinimapUI : Panel
 
 		if (GodotObject.IsInstanceValid(_canvas))
 		{
-			_canvas.QueueRedraw();
+			int mateHash = TeammateMarkers.Count;
+			for (int i = 0; i < TeammateMarkers.Count; i++)
+			{
+				var tm = TeammateMarkers[i];
+				int qx = Mathf.RoundToInt(tm.MapPos.X * 10.0f);
+				int qy = Mathf.RoundToInt(tm.MapPos.Y * 10.0f);
+				mateHash = HashCode.Combine(mateHash, qx, qy, tm.IsDead);
+			}
+
+			int weaponPulseStep = DroppedWeaponMarkers.Count > 0 ? (int)(Time.GetTicksMsec() / 65UL) : 0;
+			bool needsRedraw = fogDirty
+				|| LocalPlayerDead != _lastDrawnLocalDead
+				|| LocalPlayerMapPos.DistanceSquaredTo(_lastDrawnLocalPos) >= 0.0025f
+				|| LocalPlayerAimDir.DistanceSquaredTo(_lastDrawnAimDir) >= 0.0016f
+				|| mateHash != _lastDrawnTeammateHash
+				|| DroppedWeaponMarkers.Count != _lastDrawnWeaponCount
+				|| (DroppedWeaponMarkers.Count > 0 && weaponPulseStep != _lastDrawnWeaponPulseStep);
+
+			if (needsRedraw)
+			{
+				_lastDrawnLocalDead = LocalPlayerDead;
+				_lastDrawnLocalPos = LocalPlayerMapPos;
+				_lastDrawnAimDir = LocalPlayerAimDir;
+				_lastDrawnTeammateHash = mateHash;
+				_lastDrawnWeaponCount = DroppedWeaponMarkers.Count;
+				_lastDrawnWeaponPulseStep = weaponPulseStep;
+				_canvas.QueueRedraw();
+			}
 		}
 	}
 
@@ -248,15 +292,20 @@ public partial class MinimapUI : Panel
 		if (_layout == null || _layout.Width <= 0 || _layout.Height <= 0)
 		{
 			_explored = null;
+			_fogBytes = null;
 			_fogImage = null;
 			_fogTexture = null;
 			return;
 		}
 
-		_explored = new bool[_layout.Width * _layout.Height];
-		_fogImage = Image.CreateEmpty(_layout.Width, _layout.Height, false, Image.Format.Rgba8);
-		_fogImage.Fill(new Color(0f, 0f, 0f, 0f));
+		int totalCells = _layout.Width * _layout.Height;
+		_explored = new bool[totalCells];
+		_fogBytes = new byte[totalCells * 4];
+		_fogImage = Image.CreateFromData(_layout.Width, _layout.Height, false, Image.Format.Rgba8, _fogBytes);
 		_fogTexture = ImageTexture.CreateFromImage(_fogImage);
+		_pickupScanTimer = 0.0f;
+		_lastDrawnLocalPos = new Vector2(-9999f, -9999f);
+		_lastDrawnWeaponCount = -1;
 	}
 
 	private bool IsCellExplored(int cellX, int cellY)
@@ -268,7 +317,7 @@ public partial class MinimapUI : Panel
 
 	private bool RevealAroundCell(Vector2I centerCell, int radius)
 	{
-		if (_layout == null || _explored == null || _fogImage == null) return false;
+		if (_layout == null || _explored == null || _fogBytes == null) return false;
 
 		int minX = Math.Max(_layout.Bounds.Position.X, centerCell.X - radius);
 		int maxX = Math.Min(_layout.Bounds.End.X - 1, centerCell.X + radius);
@@ -300,13 +349,17 @@ public partial class MinimapUI : Panel
 				Level.MinimapTileKind kind = _layout.Tiles[idx];
 				if (kind == Level.MinimapTileKind.Empty) continue;
 
-				Color col = kind switch
+				byte[] rgba = kind switch
 				{
-					Level.MinimapTileKind.Wall => FogWallColor,
-					Level.MinimapTileKind.Column => FogColumnColor,
-					_ => ((x + y) & 1) == 0 ? FogFloorColor : FogFloorAltColor
+					Level.MinimapTileKind.Wall => RgbaWall,
+					Level.MinimapTileKind.Column => RgbaColumn,
+					_ => ((x + y) & 1) == 0 ? RgbaFloor : RgbaFloorAlt
 				};
-				_fogImage.SetPixel(lx, ly, col);
+				int byteIdx = idx * 4;
+				_fogBytes[byteIdx] = rgba[0];
+				_fogBytes[byteIdx + 1] = rgba[1];
+				_fogBytes[byteIdx + 2] = rgba[2];
+				_fogBytes[byteIdx + 3] = rgba[3];
 				changed = true;
 			}
 		}
@@ -317,6 +370,8 @@ public partial class MinimapUI : Panel
 	private partial class MinimapCanvas : Control
 	{
 		private readonly MinimapUI _owner;
+		private readonly Vector2[] _outerDiamond = new Vector2[4];
+		private readonly Vector2[] _innerDiamond = new Vector2[4];
 
 		public MinimapCanvas() : this(null) { }
 
@@ -390,22 +445,16 @@ public partial class MinimapUI : Panel
 				foreach (Vector2 wPos in _owner.DroppedWeaponMarkers)
 				{
 					Vector2 sp = MapToScreen(wPos);
-					Vector2[] outerDiamond =
-					{
-						new Vector2(sp.X, sp.Y - rOut),
-						new Vector2(sp.X + rOut, sp.Y),
-						new Vector2(sp.X, sp.Y + rOut),
-						new Vector2(sp.X - rOut, sp.Y)
-					};
-					Vector2[] innerDiamond =
-					{
-						new Vector2(sp.X, sp.Y - rIn),
-						new Vector2(sp.X + rIn, sp.Y),
-						new Vector2(sp.X, sp.Y + rIn),
-						new Vector2(sp.X - rIn, sp.Y)
-					};
-					DrawColoredPolygon(outerDiamond, outlineCol);
-					DrawColoredPolygon(innerDiamond, fillCol);
+					_outerDiamond[0] = new Vector2(sp.X, sp.Y - rOut);
+					_outerDiamond[1] = new Vector2(sp.X + rOut, sp.Y);
+					_outerDiamond[2] = new Vector2(sp.X, sp.Y + rOut);
+					_outerDiamond[3] = new Vector2(sp.X - rOut, sp.Y);
+					_innerDiamond[0] = new Vector2(sp.X, sp.Y - rIn);
+					_innerDiamond[1] = new Vector2(sp.X + rIn, sp.Y);
+					_innerDiamond[2] = new Vector2(sp.X, sp.Y + rIn);
+					_innerDiamond[3] = new Vector2(sp.X - rIn, sp.Y);
+					DrawColoredPolygon(_outerDiamond, outlineCol);
+					DrawColoredPolygon(_innerDiamond, fillCol);
 				}
 			}
 

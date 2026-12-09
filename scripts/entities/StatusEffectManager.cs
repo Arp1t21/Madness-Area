@@ -20,7 +20,7 @@ public partial class StatusEffectManager : Node
 
 	public void ApplyEffect(StatusEffectType type, float duration, float strength = 1.0f)
 	{
-		if (duration <= 0.0f) return;
+		if (duration <= 0.0f || !float.IsFinite(duration) || !float.IsFinite(strength)) return;
 
 		if (!_activeEffects.TryGetValue(type, out var list))
 		{
@@ -28,12 +28,18 @@ public partial class StatusEffectManager : Node
 			_activeEffects[type] = list;
 		}
 
-		// Если уже есть инстанс с близкой силой — обновляем его длительность, иначе добавляем отдельный
+		float strengthTolerance = Mathf.Max(0.05f, Mathf.Abs(strength) * 0.05f);
 		for (int i = 0; i < list.Count; i++)
 		{
-			if (Mathf.Abs(list[i].Strength - strength) < 0.01f)
+			// Полностью доминирующий активный эффект (сильнее и дольше) уже покрывает новый
+			if (list[i].Strength >= strength && list[i].Time >= duration)
+			{
+				return;
+			}
+			if (Mathf.Abs(list[i].Strength - strength) <= strengthTolerance)
 			{
 				var inst = list[i];
+				inst.Strength = Mathf.Max(inst.Strength, strength);
 				inst.Time = Mathf.Max(inst.Time, duration);
 				list[i] = inst;
 				return;

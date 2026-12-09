@@ -201,11 +201,12 @@ public partial class NetworkManager : Node
 
 	public void Disconnect(bool returnToMenu = false, bool preserveDisconnectNotice = false)
 	{
-		if (Multiplayer.HasMultiplayerPeer())
+		if (Multiplayer.HasMultiplayerPeer() && Multiplayer.MultiplayerPeer is not OfflineMultiplayerPeer)
 		{
 			Multiplayer.MultiplayerPeer.Close();
-			Multiplayer.MultiplayerPeer = null;
 		}
+		Multiplayer.MultiplayerPeer = new OfflineMultiplayerPeer();
+		InvalidatePlayerCache();
 
 		IsCoopSession = false;
 		ConnectionState = SessionConnectionState.Disconnected;
@@ -230,14 +231,7 @@ public partial class NetworkManager : Node
 			tree.Paused = false;
 			if (returnToMenu)
 			{
-				foreach (string staleName in new[] { "CoopPauseMenu", "DeathScreen" })
-				{
-					var stale = tree.Root?.GetNodeOrNull(staleName);
-					if (stale != null && GodotObject.IsInstanceValid(stale))
-					{
-						stale.QueueFree();
-					}
-				}
+				CleanupModalOverlays(tree);
 				tree.ChangeSceneToFile("res://scene/levels/main_menu.tscn");
 			}
 		}
@@ -343,14 +337,59 @@ public partial class NetworkManager : Node
 		level.ServerInitializeCoopFloor(CurrentRunFloorIndex, CurrentFloorSeed);
 	}
 
+	public static void CleanupModalOverlays(SceneTree tree)
+	{
+		if (tree == null) return;
+		string[] modalNames = { "CoopPauseMenu", "DeathScreen", "SupplyShopOverlay", "SettingsMenu" };
+		Node level = tree.GetFirstNodeInGroup("Level");
+		foreach (string name in modalNames)
+		{
+			var inRoot = tree.Root?.GetNodeOrNull(name);
+			if (inRoot != null && GodotObject.IsInstanceValid(inRoot)) inRoot.QueueFree();
+
+			var inScene = tree.CurrentScene?.GetNodeOrNull(name);
+			if (inScene != null && GodotObject.IsInstanceValid(inScene)) inScene.QueueFree();
+
+			var inLevel = (level != null && GodotObject.IsInstanceValid(level)) ? level.GetNodeOrNull(name) : null;
+			if (inLevel != null && GodotObject.IsInstanceValid(inLevel)) inLevel.QueueFree();
+		}
+		foreach (Node modal in tree.GetNodesInGroup("ModalUI"))
+		{
+			if (modal != null && GodotObject.IsInstanceValid(modal))
+			{
+				modal.QueueFree();
+			}
+		}
+	}
+
 	private void OnPeerConnected(long peerId)
 	{
 		if (!IsHost) return;
+		InvalidatePlayerCache();
 
 		if (RunStarted || _lobbyPlayers.Count >= MaxPlayers)
 		{
+			string reason = RunStarted
+				? "Cannot join: co-op run has already started."
+				: "Cannot join: lobby is full (4/4).";
 			GD.Print($"Rejecting peer {peerId} (RunStarted={RunStarted}, Count={_lobbyPlayers.Count})");
-			Multiplayer.MultiplayerPeer?.DisconnectPeer((int)peerId);
+			RpcId(peerId, MethodName.RpcNotifyConnectionRejected, reason);
+			var tree = GetTree();
+			if (tree != null)
+			{
+				var timer = tree.CreateTimer(0.15, processAlways: true);
+				timer.Timeout += () =>
+				{
+					if (GodotObject.IsInstanceValid(this) && IsHost && !_lobbyPlayers.ContainsKey(peerId))
+					{
+						Multiplayer.MultiplayerPeer?.DisconnectPeer((int)peerId);
+					}
+				};
+			}
+			else
+			{
+				Multiplayer.MultiplayerPeer?.DisconnectPeer((int)peerId);
+			}
 			return;
 		}
 
@@ -421,14 +460,26 @@ public partial class NetworkManager : Node
 	private void OnServerDisconnected()
 	{
 		bool wasInRun = RunStarted;
-		string notice = "Host disconnected from the co-op session.";
+		string notice = !string.IsNullOrEmpty(PendingDisconnectNotice)
+			? PendingDisconnectNotice
+			: "Host disconnected from the co-op session.";
 		if (wasInRun)
 		{
 			PendingDisconnectNotice = notice;
 		}
-		Disconnect(returnToMenu: wasInRun, preserveDisconnectNotice: wasInRun);
+		Disconnect(returnToMenu: wasInRun, preserveDisconnectNotice: wasInRun || !string.IsNullOrEmpty(PendingDisconnectNotice));
 		EmitSignal(SignalName.ServerDisconnected);
 		EmitSignal(SignalName.StatusMessage, notice);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcNotifyConnectionRejected(string reason)
+	{
+		if (Multiplayer.GetRemoteSenderId() != 1) return;
+		PendingDisconnectNotice = string.IsNullOrWhiteSpace(reason) ? "Connection rejected by host." : reason;
+		Disconnect(returnToMenu: false, preserveDisconnectNotice: true);
+		EmitSignal(SignalName.ConnectionFailed);
+		EmitSignal(SignalName.StatusMessage, PendingDisconnectNotice);
 	}
 
 	private void BroadcastLobbyState()
@@ -485,7 +536,12 @@ public partial class NetworkManager : Node
 		long senderId = Multiplayer.GetRemoteSenderId();
 		if (_lobbyPlayers.TryGetValue(senderId, out var info))
 		{
-			info.CharacterName = NormalizeHeroName(characterName);
+			string normalized = NormalizeHeroName(characterName);
+			if (info.CharacterName != normalized)
+			{
+				info.CharacterName = normalized;
+				info.IsReady = false;
+			}
 			BroadcastLobbyState();
 		}
 	}
@@ -561,36 +617,75 @@ public partial class NetworkManager : Node
 		TryDispatchFloorStart();
 	}
 
-	// --- Shared Player Lookup Helpers ---
+	// --- Shared Frame-Cached Player Lookup Helpers ---
 
-	public static List<Player> GetAllPlayers(SceneTree tree)
+	private static ulong s_cachedProcessFrame = ulong.MaxValue;
+	private static ulong s_cachedPhysicsFrame = ulong.MaxValue;
+	private static SceneTree s_cachedTree;
+	private static readonly List<Player> s_cachedAllPlayers = new List<Player>(4);
+	private static readonly List<Player> s_cachedAlivePlayers = new List<Player>(4);
+
+	public static void InvalidatePlayerCache()
 	{
-		var result = new List<Player>();
-		if (tree == null) return result;
+		s_cachedProcessFrame = ulong.MaxValue;
+		s_cachedPhysicsFrame = ulong.MaxValue;
+	}
+
+	private static void RefreshPlayerCacheIfNeeded(SceneTree tree)
+	{
+		if (tree == null)
+		{
+			s_cachedAllPlayers.Clear();
+			s_cachedAlivePlayers.Clear();
+			return;
+		}
+
+		ulong procFrame = Engine.GetProcessFrames();
+		ulong physFrame = Engine.GetPhysicsFrames();
+		if (s_cachedTree == tree && s_cachedProcessFrame == procFrame && s_cachedPhysicsFrame == physFrame)
+		{
+			bool allValid = true;
+			for (int i = 0; i < s_cachedAllPlayers.Count; i++)
+			{
+				var p = s_cachedAllPlayers[i];
+				if (p == null || !GodotObject.IsInstanceValid(p) || p.IsQueuedForDeletion())
+				{
+					allValid = false;
+					break;
+				}
+			}
+			if (allValid) return;
+		}
+
+		s_cachedTree = tree;
+		s_cachedProcessFrame = procFrame;
+		s_cachedPhysicsFrame = physFrame;
+		s_cachedAllPlayers.Clear();
+		s_cachedAlivePlayers.Clear();
 
 		foreach (Node node in tree.GetNodesInGroup("Player"))
 		{
 			if (node is Player p && GodotObject.IsInstanceValid(p) && !p.IsQueuedForDeletion())
 			{
-				result.Add(p);
+				s_cachedAllPlayers.Add(p);
+				if (!p.IsDead && p.CurrentHealth > 0.0f)
+				{
+					s_cachedAlivePlayers.Add(p);
+				}
 			}
 		}
-		return result;
 	}
 
-	public static List<Player> GetAlivePlayers(SceneTree tree)
+	public static IReadOnlyList<Player> GetAllPlayers(SceneTree tree)
 	{
-		var result = new List<Player>();
-		if (tree == null) return result;
+		RefreshPlayerCacheIfNeeded(tree);
+		return s_cachedAllPlayers;
+	}
 
-		foreach (Node node in tree.GetNodesInGroup("Player"))
-		{
-			if (node is Player p && GodotObject.IsInstanceValid(p) && !p.IsQueuedForDeletion() && !p.IsDead && p.CurrentHealth > 0.0f)
-			{
-				result.Add(p);
-			}
-		}
-		return result;
+	public static IReadOnlyList<Player> GetAlivePlayers(SceneTree tree)
+	{
+		RefreshPlayerCacheIfNeeded(tree);
+		return s_cachedAlivePlayers;
 	}
 
 	public static Player GetLocalPlayer(SceneTree tree)

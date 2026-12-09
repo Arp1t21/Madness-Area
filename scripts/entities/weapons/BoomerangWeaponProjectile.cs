@@ -70,6 +70,7 @@ public partial class BoomerangWeaponProjectile : Node2D
 
 	private void RestoreOwnerWeapon()
 	{
+		TreeExiting -= RestoreOwnerWeapon;
 		if (_onReturnedCallback != null)
 		{
 			var cb = _onReturnedCallback;
@@ -95,6 +96,7 @@ public partial class BoomerangWeaponProjectile : Node2D
 
 		if (!_returning)
 		{
+			Vector2 prevPos = GlobalPosition;
 			_phaseProgress += dt / _outboundDuration;
 			float u = Mathf.Clamp(_phaseProgress, 0.0f, 1.0f);
 
@@ -102,9 +104,35 @@ public partial class BoomerangWeaponProjectile : Node2D
 			float forwardFactor = Mathf.Sin(u * Mathf.Pi * 0.5f);
 			float sideFactor = Mathf.Sin(u * Mathf.Pi);
 
-			GlobalPosition = _startPos
+			Vector2 nextPos = _startPos
 				+ _forwardDir * (_maxDistance * forwardFactor)
 				+ _sideDir * (_curveWidth * sideFactor);
+
+			var space = GetWorld2D()?.DirectSpaceState;
+			if (space != null && prevPos.DistanceSquaredTo(nextPos) > 0.25f)
+			{
+				var wallQuery = PhysicsRayQueryParameters2D.Create(prevPos, nextPos, 1u);
+				wallQuery.HitFromInside = false;
+				var wallHit = space.IntersectRay(wallQuery);
+				if (wallHit != null && wallHit.Count > 0)
+				{
+					Vector2 hitPos = wallHit.ContainsKey("position") ? wallHit["position"].AsVector2() : prevPos;
+					Vector2 hitNorm = wallHit.ContainsKey("normal") ? wallHit["normal"].AsVector2() : -_forwardDir;
+					GlobalPosition = hitPos + hitNorm * 2.0f;
+					_apexPos = GlobalPosition;
+					_returning = true;
+					_phaseProgress = 0.0f;
+					Node vfxHost = GetTree()?.CurrentScene ?? GetParent();
+					if (vfxHost != null)
+					{
+						DungeonVisuals.SpawnImpactSparks(vfxHost, hitPos, hitNorm, new Color(1.0f, 0.86f, 0.38f), 5, 36.0f, 65.0f, 0.7f);
+					}
+					CheckEnemyHits();
+					return;
+				}
+			}
+
+			GlobalPosition = nextPos;
 
 			if (_phaseProgress >= 1.0f)
 			{
@@ -167,6 +195,26 @@ public partial class BoomerangWeaponProjectile : Node2D
 					{
 						enemy.ApplyPlayerHitRelicEffects(ownerPlayer, finalDmg, true, isCrit);
 					}
+				}
+			}
+		}
+
+		foreach (Node node in GetTree().GetNodesInGroup("ArenaBombs"))
+		{
+			if (node is ExplosiveBomb bomb && GodotObject.IsInstanceValid(bomb) && GlobalPosition.DistanceTo(bomb.GlobalPosition) <= hitRadius)
+			{
+				bomb.TriggerByWeaponHit();
+			}
+		}
+
+		foreach (Node node in GetTree().GetNodesInGroup("Mimics"))
+		{
+			if (node is MimicChest mimic && GodotObject.IsInstanceValid(mimic) && GlobalPosition.DistanceTo(mimic.GlobalPosition) <= hitRadius)
+			{
+				ulong id = mimic.GetInstanceId();
+				if (hitSet.Add(id))
+				{
+					mimic.WakeUp(_damage);
 				}
 			}
 		}

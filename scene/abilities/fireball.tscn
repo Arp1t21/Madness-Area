@@ -13,20 +13,21 @@ point_count = 2
 offsets = PackedFloat32Array(0, 0.3, 0.7, 1)
 colors = PackedColorArray(1, 0.9, 0.3, 1, 1, 0.5, 0, 0.8, 0.9, 0.1, 0, 0.5, 0.2, 0.2, 0.2, 0)
 
-[node name="Fireball" type="Area2D"]
-collision_layer = 0
-collision_mask = 7
+[node name="Fireball" type="Area2D" groups=["PlayerWeapon"]]
+collision_layer = 4
+collision_mask = 193
 script = ExtResource("1_fireball_script")
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="."]
 shape = SubResource("CircleShape2D_1")
 
 [node name="Trail" type="CPUParticles2D" parent="."]
-amount = 185
+amount = 48
 lifetime = 0.35
+local_coords = false
 spread = 20.0
 gravity = Vector2(0, 0)
 initial_velocity_min = 4.0
-initial_velocity_max = 78.0
+initial_velocity_max = 16.0
 scale_amount_curve = SubResource("Curve_1")
 color_ramp = SubResource("Gradient_1")

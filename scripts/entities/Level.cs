@@ -88,6 +88,13 @@ public partial class Level : Node2D
 	// Детерминированный генератор: его сид сохраняется в сейв, чтобы при загрузке
 	// сгенерировалась та же самая карта, что была до выхода из игры
 	private readonly RandomNumberGenerator _rng = new RandomNumberGenerator();
+	public ulong CurrentFloorSeedValue => _rng.Seed;
+
+	private const int MaxEnemySyncPerPacket = 40;
+	private readonly List<int> _syncNetIdsBuffer = new List<int>(64);
+	private readonly List<Vector2> _syncPositionsBuffer = new List<Vector2>(64);
+	private readonly List<float> _syncHpsBuffer = new List<float>(64);
+	private readonly List<byte> _syncStatesBuffer = new List<byte>(64);
 
 	private double _spikesTimer = 0.0;
 	private float _spikeSyncTimer = 0.0f;
@@ -105,13 +112,6 @@ public partial class Level : Node2D
 	private Texture2D _dungeonTilesetTexture;
 	private readonly List<ulong> _expiredSpikeIds = new List<ulong>();
 	private readonly List<long> _expiredPlayerSpikePeers = new List<long>();
-	private static OccluderPolygon2D _leftWallOccluderPolygon;
-	private static OccluderPolygon2D _rightWallOccluderPolygon;
-	private static OccluderPolygon2D _leftSeamOccluderPolygon;
-	private static OccluderPolygon2D _rightSeamOccluderPolygon;
-	private static OccluderPolygon2D _centerWallOccluderPolygon;
-	private static OccluderPolygon2D _topWallOccluderPolygon;
-	private static OccluderPolygon2D _bottomWallOccluderPolygon;
 	private static OccluderPolygon2D _columnOccluderPolygon;
 
 	private enum SpikePhase
@@ -326,38 +326,21 @@ public partial class Level : Node2D
 			InitializeAStarGrid();
 		}
 
-		// Скрываем и отключаем дефолтный сундук
-		var chest = GetNodeOrNull<Node2D>("Map/Chest");
-		if (chest != null)
-		{
-			chest.Hide();
-			chest.GlobalPosition = new Vector2(-9999, -9999);
-			if (chest is StaticBody2D sb)
-			{
-				foreach (var child in sb.GetChildren())
-				{
-					if (child is CollisionShape2D cs)
-					{
-						cs.SetDeferred("disabled", true);
-					}
-					else if (child is Area2D area)
-					{
-						foreach (var areaChild in area.GetChildren())
-						{
-							if (areaChild is CollisionShape2D acs)
-							{
-								acs.SetDeferred("disabled", true);
-							}
-						}
-					}
-				}
-			}
-		}
-
-		Chest.OpenedChestsCount = 0;
 		if (!IsCoopSession && _currentLevelIndex == 1)
 		{
-			_rng.Randomize();
+			if (SaveManager.CurrentSave != null && SaveManager.CurrentSave.LevelSeed != 0UL)
+			{
+				_rng.Seed = SaveManager.CurrentSave.LevelSeed;
+			}
+			else
+			{
+				_rng.Seed = NetworkManager.GenerateRandomSeed();
+				if (SaveManager.CurrentSave != null)
+				{
+					SaveManager.CurrentSave.LevelSeed = _rng.Seed;
+					SaveManager.SaveGame(SaveManager.CurrentSave);
+				}
+			}
 			RollFloorEventOnly();
 			GenerateSpikes();
 			SpawnDungeonTorches();
@@ -368,6 +351,8 @@ public partial class Level : Node2D
 			ApplyFloorEventVisuals();
 			SpawnArenaProps();
 			SetupDungeonAtmosphere();
+			var hud = GetTree()?.GetFirstNodeInGroup("HUD") as HUD;
+			hud?.StartCountdown(5.0f, BuildWaveAnnouncementMessage(_currentLevelIndex));
 		}
 		else
 		{
@@ -458,6 +443,65 @@ public partial class Level : Node2D
 		AddChild(_entryLadder);
 	}
 
+	private bool IsNearBlockingPropOrDrop(Vector2 worldPos, float minClearance = 22.0f)
+	{
+		float minSq = minClearance * minClearance;
+		for (int i = 0; i < _arenaProps.Count; i++)
+		{
+			if (_arenaProps[i] is Node2D prop && GodotObject.IsInstanceValid(prop) && !prop.IsQueuedForDeletion())
+			{
+				if (prop.GlobalPosition.DistanceSquaredTo(worldPos) < minSq) return true;
+			}
+		}
+		foreach (Node child in GetChildren())
+		{
+			if (child is WeaponPickup wp && GodotObject.IsInstanceValid(wp) && !wp.IsQueuedForDeletion())
+			{
+				if (wp.GlobalPosition.DistanceSquaredTo(worldPos) < minSq) return true;
+			}
+		}
+		return false;
+	}
+
+	private void ClearSpikesAroundWorldPos(Vector2 worldPos, int tileRadius = 1)
+	{
+		if (_floorLayer == null || _spikesLayer == null) return;
+		Vector2I center = _floorLayer.LocalToMap(_floorLayer.ToLocal(worldPos));
+		for (int dx = -tileRadius; dx <= tileRadius; dx++)
+		{
+			for (int dy = -tileRadius; dy <= tileRadius; dy++)
+			{
+				_spikesLayer.EraseCell(new Vector2I(center.X + dx, center.Y + dy));
+			}
+		}
+	}
+
+	private void AutoCollectUnclaimedCoinsBeforeFloorTransition()
+	{
+		if (!IsServerAuthority) return;
+		int unclaimedCoins = 0;
+		foreach (Node child in GetChildren())
+		{
+			if (child is Coin coin && GodotObject.IsInstanceValid(coin) && !coin.IsQueuedForDeletion() && !coin.IsCollected)
+			{
+				unclaimedCoins++;
+			}
+		}
+		if (unclaimedCoins <= 0) return;
+
+		foreach (Player p in NetworkManager.GetAllPlayers(GetTree()))
+		{
+			if (IsCoopSession)
+			{
+				p.Rpc(nameof(Player.RpcGrantCoins), unclaimedCoins);
+			}
+			else
+			{
+				p.CoinCount += unclaimedCoins;
+			}
+		}
+	}
+
 	public Vector2 GetValidChestSpawnPosition(Vector2 lastEnemyPos)
 	{
 		Vector2 target = lastEnemyPos;
@@ -465,7 +509,25 @@ public partial class Level : Node2D
 		{
 			target = _player.GlobalPosition;
 		}
-		return FindNearestFreeSpot(target);
+		Vector2 free = FindNearestFreeSpot(target);
+		if (!IsNearBlockingPropOrDrop(free, 22.0f) || _floorLayer == null) return free;
+
+		Vector2I baseCell = _floorLayer.LocalToMap(_floorLayer.ToLocal(free));
+		for (int r = 1; r <= 5; r++)
+		{
+			for (int dx = -r; dx <= r; dx++)
+			{
+				for (int dy = -r; dy <= r; dy++)
+				{
+					if (Math.Abs(dx) != r && Math.Abs(dy) != r) continue;
+					Vector2I c = new Vector2I(baseCell.X + dx, baseCell.Y + dy);
+					if (!IsCellFree(c)) continue;
+					Vector2 wPos = _floorLayer.ToGlobal(_floorLayer.MapToLocal(c));
+					if (!IsNearBlockingPropOrDrop(wPos, 22.0f)) return wPos;
+				}
+			}
+		}
+		return free;
 	}
 
 	public Vector2 PickRandomExitStairsPosition(Vector2 avoidWorldPos)
@@ -486,6 +548,7 @@ public partial class Level : Node2D
 
 			Vector2 worldPos = _floorLayer.ToGlobal(_floorLayer.MapToLocal(cell));
 			if (worldPos.DistanceTo(avoidWorldPos) < 24.0f) continue;
+			if (IsNearBlockingPropOrDrop(worldPos, 22.0f)) continue;
 
 			fallbackCandidates.Add(cell);
 
@@ -546,11 +609,18 @@ public partial class Level : Node2D
 			_stairsPosition = _stairsLayer.ToGlobal(_stairsLayer.MapToLocal(stairCell));
 			_hasStairs = true;
 			_stairsLayer.Visible = true;
-			_spikesLayer?.EraseCell(stairCell);
+			ClearSpikesAroundWorldPos(_stairsPosition, 1);
 		}
 		else if (_stairsLayer != null)
 		{
 			_stairsLayer.Visible = true;
+		}
+
+		// Втягиваем напольные шипы после зачистки волны, чтобы игроки могли безопасно торговать у алтаря
+		if (_currentSpikePhase != SpikePhase.Retracted)
+		{
+			_currentSpikePhase = SpikePhase.Retracted;
+			UpdateSpikeTiles();
 		}
 
 		if (_hasStairs) {
@@ -571,11 +641,7 @@ public partial class Level : Node2D
 		}
 
 		Vector2 altarPos = GetValidChestSpawnPosition(targetWorldPos);
-		if (_floorLayer != null && _spikesLayer != null)
-		{
-			Vector2I chestCell = _floorLayer.LocalToMap(_floorLayer.ToLocal(altarPos));
-			_spikesLayer.EraseCell(chestCell);
-		}
+		ClearSpikesAroundWorldPos(altarPos, 2);
 
 		_supplyAltar = new SupplyAltar { Name = "SupplyAltar" };
 		_supplyAltar.Setup(this);
@@ -599,6 +665,7 @@ public partial class Level : Node2D
 
 	public void DescendStairs()
 	{
+		AutoCollectUnclaimedCoinsBeforeFloorTransition();
 		if (IsCoopSession)
 		{
 			if (!IsServerAuthority) return;
@@ -631,6 +698,7 @@ public partial class Level : Node2D
 		// 3. Переход на следующий уровень (первый уровень сделан вручную, дальше — генерация)
 		_currentLevelIndex++;
 		FloorGenerationId++;
+		(GetTree()?.GetFirstNodeInGroup("WaveManager") as WaveManager)?.ResetForNewFloor(_currentLevelIndex);
 		ResetSpikesForNewFloor();
 		// Новый сид для новой карты; сохраняем его, чтобы после загрузки сейва
 		// сгенерировалась точно такая же карта
@@ -708,6 +776,7 @@ public partial class Level : Node2D
 		{
 			if (child is WeaponPickup || child is Coin || child is ManaCrystal || child is SupplyAltar ||
 				child is DungeonTorch || child is Enemy || child is Projectile || child is Fireball ||
+				child is BoomerangWeaponProjectile ||
 				child is VolatileDeathHazard || child is ExpandingRingVfx || child is FireballExplosion ||
 				child is TelegraphLineNode || child is TelegraphCircleNode || child is TelegraphConeNode ||
 				child is FloatingText)
@@ -1347,19 +1416,28 @@ public partial class Level : Node2D
 		if (floorLayer == null) return;
 
 		var floorCells = floorLayer.GetUsedCells();
+		var paddedPositions = new List<Vector2>(floorCells.Count);
+		var allFreePositions = new List<Vector2>(floorCells.Count);
 
 		foreach (var cell in floorCells)
 		{
 			if (_halfH > 0 && cell.Y <= -_halfH - 2) continue;
-
-			// Не спавним врагов внутри стен
-			if (_wallsVerticalLayer != null && _wallsVerticalLayer.GetCellSourceId(cell) != -1) continue;
-			if (_wallsHorizontalLayer != null && _wallsHorizontalLayer.GetCellSourceId(cell) != -1) continue;
-			if (_columnsLayer != null && _columnsLayer.GetCellSourceId(cell) != -1) continue;
+			if (!IsCellFree(cell)) continue;
 
 			Vector2 globalPos = floorLayer.ToGlobal(floorLayer.MapToLocal(cell));
-			_enemySpawnPositions.Add(globalPos);
+			allFreePositions.Add(globalPos);
+
+			// Коллайдеры врагов и боссов вытянуты вверх от GlobalPosition на 16..49 px:
+			// требуем свободный тайл сверху (Y - 1) и хотя бы 1 тайл отступа от боковых стен
+			bool topClear = IsCellFree(new Vector2I(cell.X, cell.Y - 1)) && IsCellFree(new Vector2I(cell.X, cell.Y - 2));
+			bool sideClear = IsCellFree(new Vector2I(cell.X - 1, cell.Y)) && IsCellFree(new Vector2I(cell.X + 1, cell.Y));
+			if (topClear && sideClear)
+			{
+				paddedPositions.Add(globalPos);
+			}
 		}
+
+		_enemySpawnPositions.AddRange(paddedPositions.Count >= 8 ? paddedPositions : allFreePositions);
 
 		// Перемешиваем точки (Фишер-Йетс на сеяном генераторе — детерминированно при загрузке из сейва)
 		for (int i = _enemySpawnPositions.Count - 1; i > 0; i--)
@@ -1403,7 +1481,7 @@ public partial class Level : Node2D
 		{
 			float baseAngle = targetQuad * (Mathf.Pi * 0.5f) + (float)GD.RandRange(0.15f, 1.4f);
 			float offscreenDist = Mathf.Max(cameraRect.Size.X, cameraRect.Size.Y) * 0.58f;
-			return playerPos + new Vector2(Mathf.Cos(baseAngle), Mathf.Sin(baseAngle)) * offscreenDist;
+			return FindNearestFreeSpot(playerPos + new Vector2(Mathf.Cos(baseAngle), Mathf.Sin(baseAngle)) * offscreenDist);
 		}
 
 		var alivePlayers = IsCoopSession ? NetworkManager.GetAlivePlayers(GetTree()) : null;
@@ -1667,10 +1745,9 @@ public partial class Level : Node2D
 		return path;
 	}
 
-	private static OccluderPolygon2D GetOrCreateRectOccluderPolygon(
-		ref OccluderPolygon2D cache, float minX, float minY, float maxX, float maxY)
+	private static OccluderPolygon2D CreateRectOccluderPolygon(float minX, float minY, float maxX, float maxY)
 	{
-		return cache ??= new OccluderPolygon2D
+		return new OccluderPolygon2D
 		{
 			Polygon = new Vector2[]
 			{
@@ -1682,6 +1759,72 @@ public partial class Level : Node2D
 		};
 	}
 
+	private static OccluderPolygon2D GetOrCreateRectOccluderPolygon(
+		ref OccluderPolygon2D cache, float minX, float minY, float maxX, float maxY)
+	{
+		return cache ??= CreateRectOccluderPolygon(minX, minY, maxX, maxY);
+	}
+
+	private void AddMergedVerticalOccluderRuns(TileMapLayer layer, List<Vector2I> cells, float minX, float maxX)
+	{
+		if (layer == null || cells == null || cells.Count == 0) return;
+		cells.Sort((a, b) => a.X != b.X ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
+
+		int runStart = 0;
+		for (int i = 1; i <= cells.Count; i++)
+		{
+			bool continues = i < cells.Count
+				&& cells[i].X == cells[i - 1].X
+				&& cells[i].Y == cells[i - 1].Y + 1;
+			if (continues) continue;
+
+			Vector2I first = cells[runStart];
+			Vector2I last = cells[i - 1];
+			Vector2 firstPos = layer.Position + layer.MapToLocal(first);
+			Vector2 lastPos = layer.Position + layer.MapToLocal(last);
+			float topY = (firstPos.Y - 8.0f) - firstPos.Y;
+			float bottomY = (lastPos.Y + 8.0f) - firstPos.Y;
+
+			var occluder = new LightOccluder2D
+			{
+				Occluder = CreateRectOccluderPolygon(minX, topY, maxX, bottomY),
+				Position = firstPos
+			};
+			_occludersContainer.AddChild(occluder);
+			runStart = i;
+		}
+	}
+
+	private void AddMergedHorizontalOccluderRuns(TileMapLayer layer, List<Vector2I> cells, float minY, float maxY)
+	{
+		if (layer == null || cells == null || cells.Count == 0) return;
+		cells.Sort((a, b) => a.Y != b.Y ? a.Y.CompareTo(b.Y) : a.X.CompareTo(b.X));
+
+		int runStart = 0;
+		for (int i = 1; i <= cells.Count; i++)
+		{
+			bool continues = i < cells.Count
+				&& cells[i].Y == cells[i - 1].Y
+				&& cells[i].X == cells[i - 1].X + 1;
+			if (continues) continue;
+
+			Vector2I first = cells[runStart];
+			Vector2I last = cells[i - 1];
+			Vector2 firstPos = layer.Position + layer.MapToLocal(first);
+			Vector2 lastPos = layer.Position + layer.MapToLocal(last);
+			float leftX = (firstPos.X - 8.0f) - firstPos.X;
+			float rightX = (lastPos.X + 8.0f) - firstPos.X;
+
+			var occluder = new LightOccluder2D
+			{
+				Occluder = CreateRectOccluderPolygon(leftX, minY, rightX, maxY),
+				Position = firstPos
+			};
+			_occludersContainer.AddChild(occluder);
+			runStart = i;
+		}
+	}
+
 	private void RebuildLevelOccluders()
 	{
 		if (!IsInstanceValid(_occludersContainer)) return;
@@ -1691,18 +1834,18 @@ public partial class Level : Node2D
 			child.QueueFree();
 		}
 
-		// Place each occluder behind the visible trim/brick face so room lights illuminate the wall face while still blocking light leak into the void.
-		var leftPoly = GetOrCreateRectOccluderPolygon(ref _leftWallOccluderPolygon, -8, -8, 3, 8);
-		var rightPoly = GetOrCreateRectOccluderPolygon(ref _rightWallOccluderPolygon, -3, -8, 8, 8);
-		var leftSeamPoly = GetOrCreateRectOccluderPolygon(ref _leftSeamOccluderPolygon, 2, -8, 4, 8);
-		var rightSeamPoly = GetOrCreateRectOccluderPolygon(ref _rightSeamOccluderPolygon, -4, -8, -2, 8);
-		var centerPoly = GetOrCreateRectOccluderPolygon(ref _centerWallOccluderPolygon, -3, -8, 3, 8);
-		var topPoly = GetOrCreateRectOccluderPolygon(ref _topWallOccluderPolygon, -8, -8, 8, 3);
-		var bottomPoly = GetOrCreateRectOccluderPolygon(ref _bottomWallOccluderPolygon, -8, 4, 8, 8);
+		// Merge contiguous wall segments into combined strip occluders behind the visible trim/brick face,
+		// cutting LightOccluder2D count ~10x while preserving exact room face illumination and void sealing.
 		var columnPoly = GetOrCreateRectOccluderPolygon(ref _columnOccluderPolygon, -6, -6, 6, 6);
 
 		if (_wallsHorizontalLayer != null)
 		{
+			var leftWallCells = new List<Vector2I>();
+			var rightWallCells = new List<Vector2I>();
+			var leftSeamCells = new List<Vector2I>();
+			var rightSeamCells = new List<Vector2I>();
+			var centerWallCells = new List<Vector2I>();
+
 			foreach (var cell in _wallsHorizontalLayer.GetUsedCells())
 			{
 				bool isUpperBrick =
@@ -1719,45 +1862,61 @@ public partial class Level : Node2D
 
 				if (isUpperBrick)
 				{
-					// Keep the front brick face lit from the room below while sealing horizontal light leaks at step corners.
 					if (isBothSides)
 					{
-						AddTileOccluder(_wallsHorizontalLayer, cell, leftSeamPoly);
-						AddTileOccluder(_wallsHorizontalLayer, cell, rightSeamPoly);
+						leftSeamCells.Add(cell);
+						rightSeamCells.Add(cell);
+					}
+					else if (_wallsHorizontalLayer.GetCellAlternativeTile(cell) == 1)
+					{
+						leftSeamCells.Add(cell);
 					}
 					else
 					{
-						var seamPoly = _wallsHorizontalLayer.GetCellAlternativeTile(cell) == 1 ? leftSeamPoly : rightSeamPoly;
-						AddTileOccluder(_wallsHorizontalLayer, cell, seamPoly);
+						rightSeamCells.Add(cell);
 					}
 				}
 				else if (isBothSides)
 				{
-					AddTileOccluder(_wallsHorizontalLayer, cell, centerPoly);
+					centerWallCells.Add(cell);
+				}
+				else if (_wallsHorizontalLayer.GetCellAlternativeTile(cell) == 1)
+				{
+					leftWallCells.Add(cell);
 				}
 				else
 				{
-					var poly = _wallsHorizontalLayer.GetCellAlternativeTile(cell) == 1 ? leftPoly : rightPoly;
-					AddTileOccluder(_wallsHorizontalLayer, cell, poly);
+					rightWallCells.Add(cell);
 				}
 			}
+
+			AddMergedVerticalOccluderRuns(_wallsHorizontalLayer, leftWallCells, -8.0f, 3.0f);
+			AddMergedVerticalOccluderRuns(_wallsHorizontalLayer, rightWallCells, -3.0f, 8.0f);
+			AddMergedVerticalOccluderRuns(_wallsHorizontalLayer, leftSeamCells, 2.0f, 4.0f);
+			AddMergedVerticalOccluderRuns(_wallsHorizontalLayer, rightSeamCells, -4.0f, -2.0f);
+			AddMergedVerticalOccluderRuns(_wallsHorizontalLayer, centerWallCells, -3.0f, 3.0f);
 		}
 
 		if (_wallsVerticalLayer != null && _floorLayer != null)
 		{
+			var topWallCells = new List<Vector2I>();
+			var bottomWallCells = new List<Vector2I>();
+
 			foreach (var cell in _wallsVerticalLayer.GetUsedCells())
 			{
 				Vector2I atlas = _wallsVerticalLayer.GetCellAtlasCoords(cell);
-				// Upper-wall top caps (atlasY == 0 without floor tile) and lower-wall outer rows (atlasY == 1 without adjacent south floor)
 				if (atlas.Y == 0 && _floorLayer.GetCellSourceId(cell) == -1)
 				{
-					AddTileOccluder(_wallsVerticalLayer, cell, topPoly);
+					topWallCells.Add(cell);
 				}
 				else if (atlas.Y == 1 && _floorLayer.GetCellSourceId(cell) == -1 && _floorLayer.GetCellSourceId(cell + Vector2I.Down) == -1)
 				{
-					AddTileOccluder(_wallsVerticalLayer, cell, bottomPoly);
+					bottomWallCells.Add(cell);
 				}
 			}
+
+			AddMergedHorizontalOccluderRuns(_wallsVerticalLayer, topWallCells, -8.0f, 3.0f);
+			AddMergedHorizontalOccluderRuns(_wallsVerticalLayer, bottomWallCells, 4.0f, 8.0f);
 		}
 
 		if (_columnsLayer != null)
@@ -1824,16 +1983,11 @@ public partial class Level : Node2D
 	public override void _PhysicsProcess(double delta)
 	{
 		LevelPlayedTime += (float)delta;
-		// 1. Обработка музыки в зависимости от положения игрока
 		if (!IsInstanceValid(_cachedWaveManager))
 		{
 			_cachedWaveManager = GetTree().GetFirstNodeInGroup("WaveManager") as WaveManager;
 		}
 		bool waveActive = _cachedWaveManager != null && _cachedWaveManager.WaveInProgress;
-		if (!waveActive)
-		{
-			MusicManager.Instance?.PlayMusic("res://assets/sounds/doom_10. Ties That Bind.mp3");
-		}
 
 		if (IsCoopSession && IsServerAuthority)
 		{
@@ -1841,6 +1995,16 @@ public partial class Level : Node2D
 		}
 
 		if (_spikesLayer == null) return;
+
+		if (!waveActive)
+		{
+			if (_currentSpikePhase != SpikePhase.Retracted)
+			{
+				_currentSpikePhase = SpikePhase.Retracted;
+				UpdateSpikeTiles();
+			}
+			return;
+		}
 
 		if (_playerSpikeCooldowns.Count > 0)
 		{
@@ -1905,9 +2069,9 @@ public partial class Level : Node2D
 				}
 			}
 
-			foreach (Node node in GetTree().GetNodesInGroup("Enemies"))
+			foreach (Enemy enemy in Enemy.GetCachedAliveEnemies(GetTree()))
 			{
-				if (node is Enemy enemy && !(enemy is Ghost) && enemy.CurrentHealth > 0)
+				if (!(enemy is Ghost) && enemy.CurrentHealth > 0)
 				{
 					ulong id = enemy.GetInstanceId();
 					if (_enemySpikeCooldowns.ContainsKey(id)) continue;
@@ -1948,51 +2112,59 @@ public partial class Level : Node2D
 		if (_enemySyncTimer > 0.0f) return;
 		_enemySyncTimer = 0.05f;
 
-		var enemies = GetTree().GetNodesInGroup("Enemies");
-		var netIds = new List<int>();
-		var positions = new List<Vector2>();
-		var hps = new List<float>();
-		var anims = new List<string>();
-		var flags = new List<int>();
+		var aliveEnemies = Enemy.GetCachedAliveEnemies(GetTree());
+		if (aliveEnemies.Count == 0) return;
 
-		foreach (Node node in enemies)
+		_syncNetIdsBuffer.Clear();
+		_syncPositionsBuffer.Clear();
+		_syncHpsBuffer.Clear();
+		_syncStatesBuffer.Clear();
+
+		for (int i = 0; i < aliveEnemies.Count; i++)
 		{
-			if (node is Enemy enemy && GodotObject.IsInstanceValid(enemy) && enemy.NetId > 0 && !enemy.HasDied && enemy.CurrentHealth > 0.0f)
+			Enemy enemy = aliveEnemies[i];
+			if (enemy != null && GodotObject.IsInstanceValid(enemy) && enemy.NetId > 0 && !enemy.HasDied && enemy.CurrentHealth > 0.0f)
 			{
-				netIds.Add(enemy.NetId);
-				positions.Add(enemy.GlobalPosition);
-				hps.Add(enemy.CurrentHealth);
-				anims.Add(enemy.GetCurrentAnimationName());
-				int f = (enemy.GetSpriteFlipH() ? 1 : 0) | (enemy.IsWarningVisible() ? 2 : 0);
-				flags.Add(f);
+				_syncNetIdsBuffer.Add(enemy.NetId);
+				_syncPositionsBuffer.Add(enemy.GlobalPosition);
+				_syncHpsBuffer.Add(enemy.CurrentHealth);
+				_syncStatesBuffer.Add(enemy.GetCompactNetworkStateByte());
 			}
 		}
 
-		if (netIds.Count > 0)
+		int total = _syncNetIdsBuffer.Count;
+		for (int offset = 0; offset < total; offset += MaxEnemySyncPerPacket)
 		{
-			Rpc(nameof(RpcSyncEnemiesBatch), netIds.ToArray(), positions.ToArray(), hps.ToArray(), anims.ToArray(), flags.ToArray());
+			int chunkLen = Math.Min(MaxEnemySyncPerPacket, total - offset);
+			int[] netIds = new int[chunkLen];
+			Vector2[] positions = new Vector2[chunkLen];
+			float[] hps = new float[chunkLen];
+			byte[] states = new byte[chunkLen];
+			for (int k = 0; k < chunkLen; k++)
+			{
+				int idx = offset + k;
+				netIds[k] = _syncNetIdsBuffer[idx];
+				positions[k] = _syncPositionsBuffer[idx];
+				hps[k] = _syncHpsBuffer[idx];
+				states[k] = _syncStatesBuffer[idx];
+			}
+			Rpc(nameof(RpcSyncEnemiesBatch), netIds, positions, hps, states);
 		}
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
-	private void RpcSyncEnemiesBatch(int[] netIds, Vector2[] positions, float[] hps, string[] anims, int[] flags)
+	private void RpcSyncEnemiesBatch(int[] netIds, Vector2[] positions, float[] hps, byte[] states)
 	{
 		if (!IsCoopSession || IsServerAuthority || Multiplayer.GetRemoteSenderId() != 1) return;
 		int count = Math.Min(netIds?.Length ?? 0,
 			Math.Min(positions?.Length ?? 0,
-			Math.Min(hps?.Length ?? 0,
-			Math.Min(anims?.Length ?? 0, flags?.Length ?? 0))));
+			Math.Min(hps?.Length ?? 0, states?.Length ?? 0)));
 		for (int i = 0; i < count; i++)
 		{
 			var enemy = GetNodeOrNull<Enemy>($"Enemy_{netIds[i]}");
 			if (enemy != null && GodotObject.IsInstanceValid(enemy) && !enemy.HasDied)
 			{
-				enemy.ApplyNetworkSnapshot(
-					positions[i],
-					hps[i],
-					anims[i],
-					(flags[i] & 1) != 0,
-					(flags[i] & 2) != 0);
+				enemy.ApplyCompactNetworkSnapshot(positions[i], hps[i], states[i]);
 			}
 		}
 	}
@@ -2143,15 +2315,22 @@ public partial class Level : Node2D
 		SpawnWeaponPickupAt(pos, weaponPath, safeUpgrades);
 	}
 
-	private static bool IsValidPlayerWeaponPath(string weaponPath)
+	public static bool IsValidPlayerWeaponPathStatic(string weaponPath)
 	{
-		return !string.IsNullOrEmpty(weaponPath) &&
-			   weaponPath.StartsWith("res://data/waepons/", StringComparison.OrdinalIgnoreCase) &&
-			   !weaponPath.Contains("/enemies/", StringComparison.OrdinalIgnoreCase) &&
-			   !weaponPath.Contains("..", StringComparison.Ordinal) &&
-			   weaponPath.EndsWith(".tres", StringComparison.OrdinalIgnoreCase) &&
-			   ResourceLoader.Exists(weaponPath);
+		if (string.IsNullOrEmpty(weaponPath)) return false;
+		string normalized = GameLogic.NormalizeWeaponResourcePath(weaponPath);
+		bool validPrefix = normalized.StartsWith("res://data/weapons/", StringComparison.OrdinalIgnoreCase)
+			|| weaponPath.StartsWith("res://data/weapons/", StringComparison.OrdinalIgnoreCase);
+		if (!validPrefix || normalized.Contains("/enemies/", StringComparison.OrdinalIgnoreCase)
+			|| normalized.Contains("..", StringComparison.Ordinal)
+			|| !normalized.EndsWith(".tres", StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+		return ResourceLoader.Exists(normalized) || ResourceLoader.Exists(weaponPath);
 	}
+
+	private static bool IsValidPlayerWeaponPath(string weaponPath) => IsValidPlayerWeaponPathStatic(weaponPath);
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcRequestSpawnWeaponPickup(Vector2 pos, string weaponPath, string[] appliedUpgrades)
@@ -2376,7 +2555,72 @@ public partial class Level : Node2D
 			positions[i] = players[i].GlobalPosition;
 		}
 		RpcId(peerId, nameof(RpcSpawnCoopPlayers), peerIds, names, chars, positions);
+		for (int i = 0; i < count; i++)
+		{
+			players[i].ServerSendFullStateToLatePeer(peerId);
+		}
 		RpcId(peerId, nameof(RpcSyncSpikesTimer), _spikesTimer);
+
+		var hud = GetTree()?.GetFirstNodeInGroup("HUD") as HUD;
+		var waveMgr = GetTree()?.GetFirstNodeInGroup("WaveManager") as WaveManager;
+		if (hud != null && hud.IsCountingDown)
+		{
+			string msg = !string.IsNullOrEmpty(hud.CurrentAnnouncementText)
+				? hud.CurrentAnnouncementText
+				: BuildWaveAnnouncementMessage(_currentLevelIndex);
+			RpcId(peerId, nameof(RpcStartFloorCountdown), _currentLevelIndex, Mathf.Max(0.25f, hud.RemainingCountdownTime), msg);
+		}
+		else if (waveMgr != null && waveMgr.WaveInProgress)
+		{
+			waveMgr.ServerSendLateWaveSyncToPeer(peerId, _currentLevelIndex);
+		}
+		else if (GodotObject.IsInstanceValid(_supplyAltar) || GodotObject.IsInstanceValid(_exitLadder))
+		{
+			Vector2 altarPos = GodotObject.IsInstanceValid(_supplyAltar) ? _supplyAltar.GlobalPosition : Vector2.Zero;
+			Vector2 stairsPos = _stairsPosition;
+			RpcId(peerId, nameof(RpcCatchUpClearedFloorState), altarPos, stairsPos);
+		}
+
+		foreach (Node child in GetChildren())
+		{
+			if (child is WeaponPickup wp && GodotObject.IsInstanceValid(wp) && !wp.IsQueuedForDeletion() && wp.WeaponToGive != null)
+			{
+				int netId = ExtractTrailingNetId(wp.Name.ToString(), "WeaponDrop_");
+				string wPath = wp.WeaponToGive.GetEffectiveResourcePath() ?? "";
+				string[] upgs = wp.WeaponToGive.AppliedUpgrades != null ? wp.WeaponToGive.AppliedUpgrades.ToArray() : Array.Empty<string>();
+				if (!string.IsNullOrEmpty(wPath))
+				{
+					RpcId(peerId, nameof(RpcSpawnWeaponPickup), netId, wp.GlobalPosition, wPath, upgs);
+				}
+			}
+			else if (child is PickupItem item && GodotObject.IsInstanceValid(item) && !item.IsQueuedForDeletion() && !item.IsCollected)
+			{
+				int netId = ExtractTrailingNetId(item.Name.ToString(), "Pickup_");
+				bool isMana = item is ManaCrystal;
+				RpcId(peerId, nameof(RpcSpawnPickupItem), netId, item.GlobalPosition, isMana);
+			}
+		}
+	}
+
+	private static int ExtractTrailingNetId(string nodeName, string prefix)
+	{
+		if (!string.IsNullOrEmpty(nodeName) && nodeName.StartsWith(prefix, StringComparison.Ordinal))
+		{
+			if (int.TryParse(nodeName.Substring(prefix.Length), out int parsed) && parsed > 0)
+			{
+				return parsed;
+			}
+		}
+		return 0;
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcCatchUpClearedFloorState(Vector2 altarPos, Vector2 stairsPos)
+	{
+		if (Multiplayer.GetRemoteSenderId() != 1) return;
+		var hud = GetTree()?.GetFirstNodeInGroup("HUD") as HUD;
+		hud?.CancelCountdownForLateClear();
+		OnWaveCleared(altarPos, stairsPos);
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -2405,6 +2649,7 @@ public partial class Level : Node2D
 
 		_currentLevelIndex = floorIndex;
 		FloorGenerationId++;
+		(GetTree()?.GetFirstNodeInGroup("WaveManager") as WaveManager)?.ResetForNewFloor(floorIndex);
 		if (NetworkManager.Instance != null)
 		{
 			NetworkManager.Instance.CurrentRunFloorIndex = floorIndex;
@@ -2516,6 +2761,8 @@ public partial class Level : Node2D
 	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcStartFloorCountdown(int floorIndex, float duration, string msg)
 	{
+		int sender = Multiplayer.GetRemoteSenderId();
+		if (IsCoopSession && sender != 0 && sender != 1) return;
 		var hud = GetTree().GetFirstNodeInGroup("HUD") as HUD;
 		hud?.SetLadderReadyBanner(false, 0, 1, 0.0f);
 		hud?.StartCountdown(duration, msg);

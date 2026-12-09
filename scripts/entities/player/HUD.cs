@@ -107,6 +107,36 @@ public partial class HUD : CanvasLayer
 		public Label Label;
 	}
 
+	private sealed class StatusPillSlot
+	{
+		public PanelContainer Pill;
+		public Label Label;
+		public int LastSeconds = -1;
+	}
+
+	private sealed class PartyRosterRowUI
+	{
+		public PanelContainer Panel;
+		public StyleBoxFlat PanelStyle;
+		public Label NameLabel;
+		public Label HpLabel;
+		public ProgressBar HpBar;
+		public StyleBoxFlat BarFillStyle;
+	}
+
+	private int _lastCoinCount = -1;
+	private int _lastDispHp = -1;
+	private int _lastDispMaxHp = -1;
+	private int _lastDispMp = -1;
+	private int _lastDispMaxMp = -1;
+	private int _lastTimerTotalSeconds = int.MinValue;
+	private int _lastMadnessDisplayState = int.MinValue;
+	private Enemy _cachedActiveBoss;
+	private int _lastBossCurHp = -1;
+	private int _lastBossMaxHp = -1;
+	private readonly StatusPillSlot[] _statusPillSlots = new StatusPillSlot[8];
+	private readonly System.Collections.Generic.List<PartyRosterRowUI> _partyRosterRows = new(3);
+
 	private MinimapUI _minimapUI;
 	private ColorRect _tabDimmer;
 	private PanelContainer _tabOverlay;
@@ -141,6 +171,7 @@ public partial class HUD : CanvasLayer
 	private Label _relicsEmptyLabel;
 	private Label _upgradesEmptyLabel;
 	private bool _isTabOpen = false;
+	public bool IsTabOpen => _isTabOpen;
 	private float _tabLiveRefreshTimer = 0.0f;
 	private int _lastTabSlotIndex = -1;
 	private bool _lastMadnessVisible = false;
@@ -638,8 +669,9 @@ public partial class HUD : CanvasLayer
 		// Обновление статов игрока
 		if (IsInstanceValid(_player))
 		{
-			if (IsInstanceValid(_coinLabel)) {
-				_coinLabel.Text = _player.CoinCount.ToString();
+			if (IsInstanceValid(_coinLabel) && _player.CoinCount != _lastCoinCount) {
+				_lastCoinCount = _player.CoinCount;
+				_coinLabel.Text = _lastCoinCount.ToString();
 			}
 
 			if (_player.Config != null && IsInstanceValid(_healthBar) && IsInstanceValid(_hpLabel)) {
@@ -648,7 +680,12 @@ public partial class HUD : CanvasLayer
 				_healthBar.Value = _player.CurrentHealth;
 				int dispHp = _player.CurrentHealth > 0.0f ? Mathf.Max(1, Mathf.CeilToInt(_player.CurrentHealth)) : 0;
 				int dispMaxHp = Mathf.Max(1, Mathf.CeilToInt(maxHp));
-				_hpLabel.Text = $"{dispHp}/{dispMaxHp}";
+				if (dispHp != _lastDispHp || dispMaxHp != _lastDispMaxHp)
+				{
+					_lastDispHp = dispHp;
+					_lastDispMaxHp = dispMaxHp;
+					_hpLabel.Text = $"{dispHp}/{dispMaxHp}";
+				}
 
 				float hpRatio = maxHp > 0.01f ? Mathf.Clamp(_player.CurrentHealth / maxHp, 0.0f, 1.0f) : 0.0f;
 				if (_hpTrailRatio < hpRatio)
@@ -687,7 +724,14 @@ public partial class HUD : CanvasLayer
 				float maxMp = _player.MaxManaEffective;
 				_manaBar.MaxValue = maxMp;
 				_manaBar.Value = _player.CurrentMana;
-				_mpLabel.Text = $"{(int)_player.CurrentMana}/{(int)maxMp}";
+				int dispMp = (int)_player.CurrentMana;
+				int dispMaxMp = (int)maxMp;
+				if (dispMp != _lastDispMp || dispMaxMp != _lastDispMaxMp)
+				{
+					_lastDispMp = dispMp;
+					_lastDispMaxMp = dispMaxMp;
+					_mpLabel.Text = $"{dispMp}/{dispMaxMp}";
+				}
 				if (IsInstanceValid(_mpSheenRect))
 				{
 					float mpRatio = maxMp > 0.01f ? Mathf.Clamp(_player.CurrentMana / maxMp, 0.0f, 1.0f) : 0.0f;
@@ -778,6 +822,7 @@ public partial class HUD : CanvasLayer
 			else if (kb.Pressed && kb.Keycode == Key.Escape && _isTabOpen)
 			{
 				SetTabOpen(false);
+				GetViewport().SetInputAsHandled();
 			}
 		}
 	}
@@ -815,13 +860,31 @@ public partial class HUD : CanvasLayer
 		UpdateTimerLabel();
 	}
 
+	public float RemainingCountdownTime => _isCountingDown ? Mathf.Max(0.0f, _time) : 0.0f;
+	public string CurrentAnnouncementText => IsInstanceValid(_announcementLabel) ? _announcementLabel.Text : "";
+
 	private void StartGame() {
+		if (_waveManager != null && !_waveManager.WaveInProgress) {
+			if (!_waveManager.StartNextWave()) {
+				// Engine.TimeScale == 0 или временная блокировка — повторим в следующем кадре, не теряя старт волны
+				_time = 0.01f;
+				return;
+			}
+		}
 		_time = 0;
 		_isCountingDown = false;
 		if (IsInstanceValid(_announcementBanner)) _announcementBanner.Visible = false;
-		if (_waveManager != null) {
-			_waveManager.StartNextWave();
+	}
+
+	public void CancelCountdownForLateClear()
+	{
+		_isCountingDown = false;
+		_time = 0.0f;
+		if (IsInstanceValid(_announcementBanner))
+		{
+			_announcementBanner.Visible = false;
 		}
+		UpdateTimerLabel();
 	}
 
 	public void StartCountdown(float duration, string announcementText)
@@ -844,9 +907,12 @@ public partial class HUD : CanvasLayer
 		if (_timeLabel == null) return;
 
 		int totalSeconds = (int)Math.Floor(_time);
-		int minutes = totalSeconds / 60;
-		int seconds = totalSeconds % 60;
-		_timeLabel.Text = string.Format("{0:D2}:{1:D2}", minutes, seconds);
+		if (totalSeconds == _lastTimerTotalSeconds) return;
+		_lastTimerTotalSeconds = totalSeconds;
+		int clamped = Math.Max(0, totalSeconds);
+		int minutes = clamped / 60;
+		int seconds = clamped % 60;
+		_timeLabel.Text = $"{minutes:D2}:{seconds:D2}";
 	}
 
 	private Level GetLevelCached()
@@ -1360,7 +1426,7 @@ public partial class HUD : CanvasLayer
 			}
 		}
 
-		if (_isTabOpen)
+		if (_isTabOpen || Player.IsAnyModalUiOpen(GetTree()))
 		{
 			_lastHoveredWeapon = null;
 			_lastHoveredAbilitySlot = null;
@@ -1587,26 +1653,43 @@ public partial class HUD : CanvasLayer
 	{
 		if (!IsInstanceValid(_bossBarContainer)) return;
 
-		Enemy activeBoss = null;
-		foreach (Node node in GetTree().GetNodesInGroup("Boss"))
+		Enemy activeBoss = _cachedActiveBoss;
+		if (!GodotObject.IsInstanceValid(activeBoss) || activeBoss.IsQueuedForDeletion() || activeBoss.CurrentHealth <= 0 || !activeBoss.IsBoss)
 		{
-			if (node is Enemy boss && boss.CurrentHealth > 0)
+			activeBoss = null;
+			var enemies = Enemy.GetCachedAliveEnemies(GetTree());
+			for (int i = 0; i < enemies.Count; i++)
 			{
-				activeBoss = boss;
-				break;
+				Enemy candidate = enemies[i];
+				if (candidate != null && candidate.IsBoss && candidate.CurrentHealth > 0)
+				{
+					activeBoss = candidate;
+					break;
+				}
 			}
+			_cachedActiveBoss = activeBoss;
 		}
 
 		if (activeBoss == null)
 		{
-			_bossBarContainer.Visible = false;
+			if (_bossBarContainer.Visible)
+			{
+				_bossBarContainer.Visible = false;
+				_lastBossCurHp = -1;
+				_lastBossMaxHp = -1;
+			}
 			return;
 		}
 
 		_bossBarContainer.Visible = true;
 		int curBossHp = Mathf.Max(1, (int)Math.Ceiling(activeBoss.CurrentHealth));
 		int maxBossHp = Mathf.Max(curBossHp, (int)Math.Ceiling(activeBoss.MaxHealthScaled));
-		_bossNameLabel.Text = $"{activeBoss.DisplayName} ({curBossHp}/{maxBossHp})";
+		if (curBossHp != _lastBossCurHp || maxBossHp != _lastBossMaxHp)
+		{
+			_lastBossCurHp = curBossHp;
+			_lastBossMaxHp = maxBossHp;
+			_bossNameLabel.Text = $"{activeBoss.DisplayName} ({curBossHp}/{maxBossHp})";
+		}
 		_bossHealthBar.MaxValue = activeBoss.MaxHealthScaled;
 		_bossHealthBar.Value = activeBoss.CurrentHealth;
 	}
@@ -1672,25 +1755,7 @@ public partial class HUD : CanvasLayer
 
 	private static Texture2D GetRelicBetterIcon(string relicId)
 	{
-		string path = relicId switch
-		{
-			GameLogic.RelicPrismLens => "res://assets/ui/shop_icons/piercing.png",
-			GameLogic.RelicRicochet => "res://assets/ui/shop_icons/velocity_core.png",
-			GameLogic.RelicEmberCore => "res://assets/ui/shop_icons/ability_q.png",
-			GameLogic.RelicVenomCoat => "res://assets/ui/shop_icons/mana_harmony.png",
-			GameLogic.RelicCrimsonEdge => "res://assets/ui/shop_icons/fury_draught.png",
-			GameLogic.RelicChainSpark => "res://assets/ui/shop_icons/multishot.png",
-			GameLogic.RelicFrostAegis => "res://assets/ui/shop_icons/ability_v.png",
-			GameLogic.RelicVampiricFang => "res://assets/ui/shop_icons/crimson_elixir.png",
-			GameLogic.RelicVolatileSigil => "res://assets/ui/shop_icons/impact_core.png",
-			_ => null
-		};
-		if (!string.IsNullOrEmpty(path) && ResourceLoader.Exists(path))
-		{
-			var tex = GD.Load<Texture2D>(path);
-			if (tex != null) return tex;
-		}
-		return DungeonVisuals.GetRelicIconTexture(relicId);
+		return DungeonVisuals.ResolveRelicDisplayIcon(relicId);
 	}
 
 	private static PanelContainer CreateTabIconTile(
@@ -2233,15 +2298,17 @@ public partial class HUD : CanvasLayer
 				// Ability 1 [Q]
 				string key1 = SettingsManager.GetActionKeyLabel("ability_1", "Q");
 				int lvl1 = _player.Ability1Level;
-				int calcLvl1 = Mathf.Max(1, lvl1);
-				float dmg1 = (_player.FireballBaseDamage + (calcLvl1 - 1) * _player.FireballDamagePerLevel) * _player.WeaponDamageMultiplier * _player.Ability1DamageMultiplier;
-				float rad1 = 45.0f * Mathf.Clamp(_player.Ability1RadiusMultiplier, 1.0f, 2.5f);
+				float dmg1 = GameLogic.CalculateAbility1Damage(
+					lvl1,
+					_player.FireballBaseDamage,
+					_player.FireballDamagePerLevel,
+					_player.WeaponDamageMultiplier,
+					_player.Ability1DamageMultiplier);
+				float rad1 = GameLogic.CalculateAbility1Radius(_player.Ability1RadiusMultiplier);
 				float cd1 = _player.GetAbility1CooldownMax();
 				float mp1 = _player.CharacterAbilities?.Ability1ManaCost ?? 20.0f;
 				string name1 = (_player.CharacterAbilities?.Ability1Name ?? "Fireball").ToUpperInvariant();
-				Texture2D icon1 = ResourceLoader.Exists("res://assets/ui/shop_icons/ability_q.png")
-					? GD.Load<Texture2D>("res://assets/ui/shop_icons/ability_q.png")
-					: null;
+				Texture2D icon1 = DungeonVisuals.LoadCachedUiTexture("res://assets/ui/shop_icons/ability_q.png");
 				Color accent1 = new Color(1.0f, 0.52f, 0.22f);
 
 				var card1 = BuildTabAbilityCard(
@@ -2271,17 +2338,15 @@ public partial class HUD : CanvasLayer
 				string key2 = SettingsManager.GetActionKeyLabel("ability_2", "V");
 				int lvl2 = _player.Ability2Level;
 				int calcLvl2 = Mathf.Max(1, lvl2);
-				int pasRes = 5 + (calcLvl2 - 1) * 5;
-				float dur2 = 2.5f + (calcLvl2 - 1) * 0.7f;
-				float pulse2 = (4.0f + calcLvl2 * 3.0f) * _player.WeaponDamageMultiplier * _player.Ability2DamageMultiplier;
+				int pasRes = Mathf.RoundToInt(GameLogic.CalculateAbility2PassiveReduction(calcLvl2) * 100.0f);
+				float dur2 = GameLogic.CalculateAbility2Duration(lvl2);
+				float pulse2 = GameLogic.CalculateAbility2PulseDamage(lvl2, _player.WeaponDamageMultiplier, _player.Ability2DamageMultiplier);
 				bool hasFrostAegis = _player.HasRelic(GameLogic.RelicFrostAegis);
-				float rad2 = 52.0f * Mathf.Clamp(_player.Ability2RadiusMultiplier, 1.0f, 2.5f) * (hasFrostAegis ? 1.25f : 1.0f);
+				float rad2 = GameLogic.CalculateAbility2Radius(_player.Ability2RadiusMultiplier, hasFrostAegis);
 				float cd2 = _player.GetAbility2CooldownMax();
 				float mp2 = _player.CharacterAbilities?.Ability2ManaCost ?? 15.0f;
 				string name2 = (_player.CharacterAbilities?.Ability2Name ?? "Arcane Shield").ToUpperInvariant();
-				Texture2D icon2 = ResourceLoader.Exists("res://assets/ui/shop_icons/ability_v.png")
-					? GD.Load<Texture2D>("res://assets/ui/shop_icons/ability_v.png")
-					: null;
+				Texture2D icon2 = DungeonVisuals.LoadCachedUiTexture("res://assets/ui/shop_icons/ability_v.png");
 				Color accent2 = DungeonVisuals.ArcaneCyan;
 
 				var card2 = BuildTabAbilityCard(
@@ -2466,9 +2531,8 @@ public partial class HUD : CanvasLayer
 					(item.AccentHex & 0xFF) / 255.0f,
 					1.0f);
 
-				Texture2D iconTex = ResourceLoader.Exists(item.IconPath)
-					? GD.Load<Texture2D>(item.IconPath)
-					: DungeonVisuals.GetRelicIconTexture(item.Id);
+				Texture2D iconTex = DungeonVisuals.LoadCachedUiTexture(item.IconPath)
+					?? DungeonVisuals.GetRelicIconTexture(item.Id);
 
 				string countTag = $"x{count}";
 				string tooltipTag = count > 1 ? $"{item.Tag} x{count}" : item.Tag;
@@ -2686,7 +2750,7 @@ public partial class HUD : CanvasLayer
 		WeaponData weapon = _player.ActiveWeaponData;
 		int multPct = Mathf.RoundToInt(_player.WeaponDamageMultiplier * 100.0f);
 		float rateMult = Mathf.Max(1.0f, _player.GetMadnessAttackRateMultiplier());
-		bool isBlade = weapon != null && !weapon.IsRanged && !weapon.IsContinuousLaser;
+		bool isBlade = weapon != null && GameLogic.IsBladeWeaponName(weapon.WeaponName);
 		int critPct = Mathf.RoundToInt(_player.GetCritChance(isBlade) * 100.0f);
 
 		if (IsInstanceValid(_tabStatDmgVal))
@@ -2747,6 +2811,10 @@ public partial class HUD : CanvasLayer
 			_tabOverlay.OffsetTop = -halfH;
 			_tabOverlay.OffsetBottom = halfH;
 		}
+
+		int gridCols = w >= 780.0f ? 6 : 5;
+		if (_relicsContainer is GridContainer rg && rg.Columns != gridCols) rg.Columns = gridCols;
+		if (_upgradesContainer is GridContainer ug && ug.Columns != gridCols) ug.Columns = gridCols;
 	}
 
 	private void CreateTabTooltipUI(Font font)
@@ -2997,41 +3065,32 @@ public partial class HUD : CanvasLayer
 		}));
 	}
 
-	private void UpdateStatusEffectsUI()
+	private static readonly (string Prefix, Color Color)[] StatusPillSpecs =
 	{
-		if (!IsInstanceValid(_statusContainer) || !IsInstanceValid(_player)) return;
-		var mgr = _player.StatusManager;
-		static int CeilSec(float secs) => Mathf.Max(1, Mathf.CeilToInt(secs));
+		("SHIELD ", new Color(0.32f, 0.90f, 1.0f)),
+		("STUN ", new Color(1.0f, 0.88f, 0.28f)),
+		("ROOT ", new Color(0.76f, 0.52f, 0.98f)),
+		("DISARM ", new Color(0.85f, 0.62f, 0.48f)),
+		("BURN ", new Color(1.0f, 0.48f, 0.16f)),
+		("POISON ", new Color(0.38f, 0.92f, 0.36f)),
+		("BLEED ", new Color(0.96f, 0.24f, 0.30f)),
+		("SLOW ", new Color(0.45f, 0.72f, 1.0f))
+	};
 
-		var sb = new System.Text.StringBuilder();
-		if (_player.IsShieldActive) sb.Append($"SH:{CeilSec(_player.ActiveShieldTimer)};");
-		if (mgr != null)
-		{
-			if (mgr.HasEffect(StatusEffectType.Stun)) sb.Append($"ST:{CeilSec(mgr.GetEffectValue(StatusEffectType.Stun))};");
-			if (mgr.HasEffect(StatusEffectType.Root)) sb.Append($"RT:{CeilSec(mgr.GetEffectValue(StatusEffectType.Root))};");
-			if (mgr.HasEffect(StatusEffectType.Disarm)) sb.Append($"DS:{CeilSec(mgr.GetEffectValue(StatusEffectType.Disarm))};");
-			if (mgr.HasEffect(StatusEffectType.Burn)) sb.Append($"BN:{CeilSec(mgr.GetEffectValue(StatusEffectType.Burn))};");
-			if (mgr.HasEffect(StatusEffectType.Poison)) sb.Append($"PS:{CeilSec(mgr.GetEffectValue(StatusEffectType.Poison))};");
-			if (mgr.HasEffect(StatusEffectType.Bleed)) sb.Append($"BL:{CeilSec(mgr.GetEffectValue(StatusEffectType.Bleed))};");
-			if (mgr.HasEffect(StatusEffectType.Slow)) sb.Append($"SL:{CeilSec(mgr.GetEffectValue(StatusEffectType.Slow))};");
-		}
-		string key = sb.ToString();
-		if (key == _lastStatusKey) return;
-		_lastStatusKey = key;
-
-		foreach (Node child in _statusContainer.GetChildren()) child.QueueFree();
-		if (key.Length == 0) return;
-
+	private void EnsureStatusPillsInitialized()
+	{
+		if (_statusPillSlots[0] != null && IsInstanceValid(_statusPillSlots[0].Pill)) return;
 		var font = GameResourceCache.GetSilverFont();
-		void AddPill(string text, Color c)
+		for (int i = 0; i < StatusPillSpecs.Length; i++)
 		{
-			var p = new PanelContainer();
+			Color c = StatusPillSpecs[i].Color;
+			var p = new PanelContainer { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore };
 			p.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
 				new Color(0.04f, 0.04f, 0.07f, 0.90f), c, 1, 2, 5, 2));
 			var l = new Label
 			{
-				Text = text,
-				VerticalAlignment = VerticalAlignment.Center
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
 			if (font != null) l.AddThemeFontOverride("font", font);
 			l.AddThemeFontSizeOverride("font_size", 16);
@@ -3039,19 +3098,42 @@ public partial class HUD : CanvasLayer
 			DungeonVisuals.ApplyPixelOutline(l, 1);
 			p.AddChild(l);
 			_statusContainer.AddChild(p);
+			_statusPillSlots[i] = new StatusPillSlot { Pill = p, Label = l, LastSeconds = -1 };
+		}
+	}
+
+	private void UpdateStatusEffectsUI()
+	{
+		if (!IsInstanceValid(_statusContainer) || !IsInstanceValid(_player)) return;
+		EnsureStatusPillsInitialized();
+		var mgr = _player.StatusManager;
+		static int CeilSec(float secs) => secs > 0.0f ? Mathf.Max(1, Mathf.CeilToInt(secs)) : 0;
+
+		void SyncSlot(int idx, int seconds)
+		{
+			var slot = _statusPillSlots[idx];
+			if (slot == null || !IsInstanceValid(slot.Pill)) return;
+			bool vis = seconds > 0;
+			if (slot.Pill.Visible != vis) slot.Pill.Visible = vis;
+			if (vis && slot.LastSeconds != seconds)
+			{
+				slot.LastSeconds = seconds;
+				slot.Label.Text = $"{StatusPillSpecs[idx].Prefix}{seconds}s";
+			}
+			else if (!vis)
+			{
+				slot.LastSeconds = -1;
+			}
 		}
 
-		if (_player.IsShieldActive) AddPill($"SHIELD {CeilSec(_player.ActiveShieldTimer)}s", new Color(0.32f, 0.90f, 1.0f));
-		if (mgr != null)
-		{
-			if (mgr.HasEffect(StatusEffectType.Stun)) AddPill($"STUN {CeilSec(mgr.GetEffectValue(StatusEffectType.Stun))}s", new Color(1.0f, 0.88f, 0.28f));
-			if (mgr.HasEffect(StatusEffectType.Root)) AddPill($"ROOT {CeilSec(mgr.GetEffectValue(StatusEffectType.Root))}s", new Color(0.76f, 0.52f, 0.98f));
-			if (mgr.HasEffect(StatusEffectType.Disarm)) AddPill($"DISARM {CeilSec(mgr.GetEffectValue(StatusEffectType.Disarm))}s", new Color(0.85f, 0.62f, 0.48f));
-			if (mgr.HasEffect(StatusEffectType.Burn)) AddPill($"BURN {CeilSec(mgr.GetEffectValue(StatusEffectType.Burn))}s", new Color(1.0f, 0.48f, 0.16f));
-			if (mgr.HasEffect(StatusEffectType.Poison)) AddPill($"POISON {CeilSec(mgr.GetEffectValue(StatusEffectType.Poison))}s", new Color(0.38f, 0.92f, 0.36f));
-			if (mgr.HasEffect(StatusEffectType.Bleed)) AddPill($"BLEED {CeilSec(mgr.GetEffectValue(StatusEffectType.Bleed))}s", new Color(0.96f, 0.24f, 0.30f));
-			if (mgr.HasEffect(StatusEffectType.Slow)) AddPill($"SLOW {CeilSec(mgr.GetEffectValue(StatusEffectType.Slow))}s", new Color(0.45f, 0.72f, 1.0f));
-		}
+		SyncSlot(0, _player.IsShieldActive ? CeilSec(_player.ActiveShieldTimer) : 0);
+		SyncSlot(1, mgr != null && mgr.HasEffect(StatusEffectType.Stun) ? CeilSec(mgr.GetEffectValue(StatusEffectType.Stun)) : 0);
+		SyncSlot(2, mgr != null && mgr.HasEffect(StatusEffectType.Root) ? CeilSec(mgr.GetEffectValue(StatusEffectType.Root)) : 0);
+		SyncSlot(3, mgr != null && mgr.HasEffect(StatusEffectType.Disarm) ? CeilSec(mgr.GetEffectValue(StatusEffectType.Disarm)) : 0);
+		SyncSlot(4, mgr != null && mgr.HasEffect(StatusEffectType.Burn) ? CeilSec(mgr.GetEffectValue(StatusEffectType.Burn)) : 0);
+		SyncSlot(5, mgr != null && mgr.HasEffect(StatusEffectType.Poison) ? CeilSec(mgr.GetEffectValue(StatusEffectType.Poison)) : 0);
+		SyncSlot(6, mgr != null && mgr.HasEffect(StatusEffectType.Bleed) ? CeilSec(mgr.GetEffectValue(StatusEffectType.Bleed)) : 0);
+		SyncSlot(7, mgr != null && mgr.HasEffect(StatusEffectType.Slow) ? CeilSec(mgr.GetEffectValue(StatusEffectType.Slow)) : 0);
 	}
 
 	private void UpdateMadnessUI()
@@ -3075,12 +3157,17 @@ public partial class HUD : CanvasLayer
 		float m = _player.Madness;
 		_madnessBar.Value = m;
 
-		int ratePct = Mathf.RoundToInt((GameLogic.GetMadnessAttackRateMultiplier(floor, m) - 1.0f) * 100.0f);
-		int critPct = Mathf.RoundToInt(GameLogic.GetMadnessCritChanceBonus(floor, m) * 100.0f);
-
-		_madnessLabel.Text = m > 0.5f
-			? $"MADNESS {(int)m}%  +{ratePct}%SPD +{critPct}%CRT"
-			: "MADNESS READY";
+		int madInt = m > 0.5f ? (int)m : -1;
+		int ratePct = madInt >= 0 ? Mathf.RoundToInt((GameLogic.GetMadnessAttackRateMultiplier(floor, m) - 1.0f) * 100.0f) : 0;
+		int critPct = madInt >= 0 ? Mathf.RoundToInt(GameLogic.GetMadnessCritChanceBonus(floor, m) * 100.0f) : 0;
+		int stateHash = madInt < 0 ? -1 : ((madInt << 16) ^ (ratePct << 8) ^ critPct);
+		if (stateHash != _lastMadnessDisplayState)
+		{
+			_lastMadnessDisplayState = stateHash;
+			_madnessLabel.Text = madInt >= 0
+				? $"MADNESS {madInt}%  +{ratePct}%SPD +{critPct}%CRT"
+				: "MADNESS READY";
+		}
 
 		if (_madnessFillStyle != null)
 		{
@@ -3209,13 +3296,13 @@ public partial class HUD : CanvasLayer
 		}
 
 		var all = NetworkManager.GetAllPlayers(GetTree());
-		var teammates = new System.Collections.Generic.List<Player>();
-		foreach (var p in all)
+		int mateCount = 0;
+		for (int i = 0; i < all.Count; i++)
 		{
-			if (!p.IsLocalPlayer) teammates.Add(p);
+			if (!all[i].IsLocalPlayer) mateCount++;
 		}
 
-		if (teammates.Count == 0)
+		if (mateCount == 0)
 		{
 			_partyRosterContainer.Visible = false;
 			if (IsInstanceValid(_tabPartySection)) _tabPartySection.Visible = false;
@@ -3224,28 +3311,20 @@ public partial class HUD : CanvasLayer
 
 		_partyRosterContainer.Visible = true;
 		if (IsInstanceValid(_tabPartySection)) _tabPartySection.Visible = true;
-		foreach (Node child in _partyRosterContainer.GetChildren())
-		{
-			_partyRosterContainer.RemoveChild(child);
-			child.QueueFree();
-		}
 
 		var font = GameResourceCache.GetSilverFont();
-		foreach (var mate in teammates)
+		while (_partyRosterRows.Count < mateCount)
 		{
-			string heroName = mate.Config != null ? mate.Config.CharacterName : "Hero";
-			string heroShort = heroName.Length >= 3 ? heroName.Substring(0, 3).ToUpper() : heroName.ToUpper();
-			bool dead = mate.IsDead || mate.CurrentHealth <= 0.0f;
-
 			var panel = new PanelContainer
 			{
 				CustomMinimumSize = new Vector2(190, 30),
 				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
-			Color border = dead ? new Color(0.55f, 0.24f, 0.26f, 0.85f) : new Color(0.55f, 0.46f, 0.28f, 0.85f);
-			panel.AddThemeStyleboxOverride("panel", DungeonVisuals.CreatePillStyle(
-				new Color(0.06f, 0.065f, 0.105f, 0.92f), border, 1, 4, 8, 5));
+			var panelStyle = DungeonVisuals.CreatePillStyle(
+				new Color(0.06f, 0.065f, 0.105f, 0.92f),
+				new Color(0.55f, 0.46f, 0.28f, 0.85f), 1, 4, 8, 5);
+			panel.AddThemeStyleboxOverride("panel", panelStyle);
 			_partyRosterContainer.AddChild(panel);
 
 			var vbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -3257,40 +3336,79 @@ public partial class HUD : CanvasLayer
 
 			var nameLbl = new Label
 			{
-				Text = $"[{heroShort}] {mate.PlayerDisplayName}",
 				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
 				VerticalAlignment = VerticalAlignment.Center,
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
 			if (font != null) nameLbl.AddThemeFontOverride("font", font);
 			nameLbl.AddThemeFontSizeOverride("font_size", 13);
-			nameLbl.AddThemeColorOverride("font_color", dead ? new Color(0.65f, 0.45f, 0.48f) : new Color(0.92f, 0.88f, 0.78f));
 			DungeonVisuals.ApplyPixelOutline(nameLbl, 1);
 			row.AddChild(nameLbl);
 
 			var hpLbl = new Label
 			{
-				Text = dead ? "DEAD" : $"{(int)mate.CurrentHealth}/{(int)mate.MaxHealthEffective}",
 				VerticalAlignment = VerticalAlignment.Center,
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
 			if (font != null) hpLbl.AddThemeFontOverride("font", font);
 			hpLbl.AddThemeFontSizeOverride("font_size", 13);
-			hpLbl.AddThemeColorOverride("font_color", dead ? new Color(0.95f, 0.32f, 0.36f) : new Color(0.88f, 0.94f, 0.86f));
 			DungeonVisuals.ApplyPixelOutline(hpLbl, 1);
 			row.AddChild(hpLbl);
 
+			var fillStyle = new StyleBoxFlat { BgColor = new Color(0.82f, 0.22f, 0.28f) };
 			var hpBar = new ProgressBar
 			{
 				CustomMinimumSize = new Vector2(0, 5),
-				MaxValue = Mathf.Max(1.0f, mate.MaxHealthEffective),
-				Value = dead ? 0.0f : Mathf.Max(0.0f, mate.CurrentHealth),
 				ShowPercentage = false,
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
 			hpBar.AddThemeStyleboxOverride("background", new StyleBoxFlat { BgColor = new Color(0.08f, 0.08f, 0.11f, 0.9f) });
-			hpBar.AddThemeStyleboxOverride("fill", new StyleBoxFlat { BgColor = dead ? new Color(0.45f, 0.2f, 0.2f) : new Color(0.82f, 0.22f, 0.28f) });
+			hpBar.AddThemeStyleboxOverride("fill", fillStyle);
 			vbox.AddChild(hpBar);
+
+			_partyRosterRows.Add(new PartyRosterRowUI
+			{
+				Panel = panel,
+				PanelStyle = panelStyle,
+				NameLabel = nameLbl,
+				HpLabel = hpLbl,
+				HpBar = hpBar,
+				BarFillStyle = fillStyle
+			});
+		}
+
+		int rowIdx = 0;
+		for (int i = 0; i < all.Count; i++)
+		{
+			var mate = all[i];
+			if (mate.IsLocalPlayer) continue;
+
+			var ui = _partyRosterRows[rowIdx++];
+			if (!IsInstanceValid(ui.Panel)) continue;
+			ui.Panel.Visible = true;
+
+			string heroName = mate.Config != null ? mate.Config.CharacterName : "Hero";
+			string heroShort = heroName.Length >= 3 ? heroName.Substring(0, 3).ToUpperInvariant() : heroName.ToUpperInvariant();
+			bool dead = mate.IsDead || mate.CurrentHealth <= 0.0f;
+
+			ui.PanelStyle.BorderColor = dead ? new Color(0.55f, 0.24f, 0.26f, 0.85f) : new Color(0.55f, 0.46f, 0.28f, 0.85f);
+			ui.NameLabel.Text = $"[{heroShort}] {mate.PlayerDisplayName}";
+			ui.NameLabel.AddThemeColorOverride("font_color", dead ? new Color(0.65f, 0.45f, 0.48f) : new Color(0.92f, 0.88f, 0.78f));
+
+			ui.HpLabel.Text = dead ? "DEAD" : $"{(int)mate.CurrentHealth}/{(int)mate.MaxHealthEffective}";
+			ui.HpLabel.AddThemeColorOverride("font_color", dead ? new Color(0.95f, 0.32f, 0.36f) : new Color(0.88f, 0.94f, 0.86f));
+
+			ui.HpBar.MaxValue = Mathf.Max(1.0f, mate.MaxHealthEffective);
+			ui.HpBar.Value = dead ? 0.0f : Mathf.Max(0.0f, mate.CurrentHealth);
+			ui.BarFillStyle.BgColor = dead ? new Color(0.45f, 0.2f, 0.2f) : new Color(0.82f, 0.22f, 0.28f);
+		}
+
+		for (int i = rowIdx; i < _partyRosterRows.Count; i++)
+		{
+			if (IsInstanceValid(_partyRosterRows[i].Panel))
+			{
+				_partyRosterRows[i].Panel.Visible = false;
+			}
 		}
 	}
 
@@ -3774,7 +3892,7 @@ public partial class HUD : CanvasLayer
 		var relicsGrid = new GridContainer
 		{
 			Name = "RelicsList",
-			Columns = 6,
+			Columns = 5,
 			MouseFilter = Control.MouseFilterEnum.Ignore,
 			Visible = false
 		};
@@ -3809,7 +3927,7 @@ public partial class HUD : CanvasLayer
 		var upgradesGrid = new GridContainer
 		{
 			Name = "UpgradesList",
-			Columns = 6,
+			Columns = 5,
 			MouseFilter = Control.MouseFilterEnum.Ignore,
 			Visible = false
 		};
@@ -3859,6 +3977,7 @@ public partial class HUD : CanvasLayer
 		if (IsInstanceValid(_tabDimmer))
 		{
 			_tabDimmer.Visible = _isTabOpen;
+			_tabDimmer.MouseFilter = _isTabOpen ? Control.MouseFilterEnum.Stop : Control.MouseFilterEnum.Ignore;
 		}
 		if (IsInstanceValid(_tabOverlay))
 		{
@@ -3919,7 +4038,7 @@ public partial class HUD : CanvasLayer
 		float weaponCd = hasWeapon ? Mathf.Max(0.01f, weapon.AttackCooldown) : 0.0f;
 		int multPct = Mathf.RoundToInt(_player.WeaponDamageMultiplier * 100.0f);
 		float rateMult = Mathf.Max(1.0f, _player.GetMadnessAttackRateMultiplier());
-		bool isBlade = hasWeapon && !weapon.IsRanged && !weapon.IsContinuousLaser;
+		bool isBlade = hasWeapon && GameLogic.IsBladeWeaponName(weapon.WeaponName);
 		int critPct = Mathf.RoundToInt(_player.GetCritChance(isBlade) * 100.0f);
 		int moveSpd = Mathf.RoundToInt(_player.CurrentMoveSpeed);
 		float hpr = _player.HealthRegenEffective;
@@ -4064,40 +4183,51 @@ public partial class ArrowIndicator : Control
 	public float Angle = 0.0f;
 	public Color Color = new Color(0.2f, 1.0f, 0.2f, 0.9f); // Ярко-зеленый
 
+	private static readonly Color ShadowCol = new Color(0, 0, 0, 0.45f);
+	private static readonly Color[] ShadowCols = { ShadowCol, ShadowCol, ShadowCol, ShadowCol };
+	private static readonly Vector2 ShadowOffset = new Vector2(2, 2.5f);
+	private static readonly Vector2[] BaseShadowVerts =
+	{
+		new Vector2(18.5f, 0), new Vector2(-11.4f, -12.6f), new Vector2(-5.6f, 0), new Vector2(-11.4f, 12.6f)
+	};
+	private static readonly Vector2[] BaseOuterVerts =
+	{
+		new Vector2(18.5f, 0), new Vector2(-10.8f, -12.2f), new Vector2(-4.9f, 0), new Vector2(-10.8f, 12.2f)
+	};
+	private static readonly Vector2[] BaseInnerVerts =
+	{
+		new Vector2(12.2f, 0), new Vector2(-4.9f, -6.1f), new Vector2(-2.5f, 0), new Vector2(-4.9f, 6.1f)
+	};
+
+	private readonly Vector2[] _shadowPts = new Vector2[4];
+	private readonly Vector2[] _points = new Vector2[4];
+	private readonly Vector2[] _innerPoints = new Vector2[4];
+	private readonly Vector2[] _outline = new Vector2[5];
+	private readonly Color[] _outerCols = new Color[4];
+	private readonly Color[] _innerCols = new Color[4];
+
 	public override void _Draw()
 	{
-		Vector2[] shadowPts = new Vector2[] {
-			new Vector2(18.5f, 0).Rotated(Angle) + new Vector2(2, 2.5f),
-			new Vector2(-11.4f, -12.6f).Rotated(Angle) + new Vector2(2, 2.5f),
-			new Vector2(-5.6f, 0).Rotated(Angle) + new Vector2(2, 2.5f),
-			new Vector2(-11.4f, 12.6f).Rotated(Angle) + new Vector2(2, 2.5f)
-		};
-		DrawPolygon(shadowPts, new Color[] {
-			new Color(0, 0, 0, 0.45f), new Color(0, 0, 0, 0.45f), new Color(0, 0, 0, 0.45f), new Color(0, 0, 0, 0.45f)
-		});
-
-		Vector2[] points = new Vector2[] {
-			new Vector2(18.5f, 0).Rotated(Angle),
-			new Vector2(-10.8f, -12.2f).Rotated(Angle),
-			new Vector2(-4.9f, 0).Rotated(Angle),
-			new Vector2(-10.8f, 12.2f).Rotated(Angle)
-		};
-		DrawPolygon(points, new Color[] { Color, Color, Color, Color });
+		for (int i = 0; i < 4; i++)
+		{
+			_shadowPts[i] = BaseShadowVerts[i].Rotated(Angle) + ShadowOffset;
+			_points[i] = BaseOuterVerts[i].Rotated(Angle);
+			_innerPoints[i] = BaseInnerVerts[i].Rotated(Angle);
+			_outerCols[i] = Color;
+		}
+		DrawPolygon(_shadowPts, ShadowCols);
+		DrawPolygon(_points, _outerCols);
 
 		Color core = Color.Lightened(0.55f);
-		Vector2[] innerPoints = new Vector2[] {
-			new Vector2(12.2f, 0).Rotated(Angle),
-			new Vector2(-4.9f, -6.1f).Rotated(Angle),
-			new Vector2(-2.5f, 0).Rotated(Angle),
-			new Vector2(-4.9f, 6.1f).Rotated(Angle)
-		};
-		DrawPolygon(innerPoints, new Color[] { core, core, core, core });
-		
-		// Обводка для контраста
-		Vector2[] outline = new Vector2[] {
-			points[0], points[1], points[2], points[3], points[0]
-		};
-		DrawPolyline(outline, new Color(0.03f, 0.03f, 0.05f, 0.95f), 2.8f, true);
+		for (int i = 0; i < 4; i++) _innerCols[i] = core;
+		DrawPolygon(_innerPoints, _innerCols);
+
+		_outline[0] = _points[0];
+		_outline[1] = _points[1];
+		_outline[2] = _points[2];
+		_outline[3] = _points[3];
+		_outline[4] = _points[0];
+		DrawPolyline(_outline, new Color(0.03f, 0.03f, 0.05f, 0.95f), 2.8f, true);
 	}
 }
 
@@ -4112,6 +4242,7 @@ public partial class WeaponShowcaseSlot : Control
 	private Texture2D _weaponTexture;
 	private bool _isSelected = false;
 	private float _reloadProgress = -1.0f;
+	private float _lastDrawnBob = -999.0f;
 
 	public WeaponShowcaseSlot() : this(1, null) { }
 
@@ -4149,9 +4280,11 @@ public partial class WeaponShowcaseSlot : Control
 				isSelected ? new Color(1.0f, 0.88f, 0.35f) : new Color(0.62f, 0.64f, 0.70f));
 		}
 
-		// Плавно перерисовываем активный слот для анимации парения оружия
-		if (_isSelected || changed)
+		// Плавно перерисовываем активный слот для анимации парения оружия (только при заметном сдвиге)
+		float bob = _isSelected ? Mathf.Sin(Time.GetTicksMsec() * 0.006f) * 2.5f : 0.0f;
+		if (changed || (_isSelected && Mathf.Abs(bob - _lastDrawnBob) >= 0.22f))
 		{
+			_lastDrawnBob = bob;
 			QueueRedraw();
 		}
 	}
@@ -4186,11 +4319,16 @@ public partial class WeaponShowcaseSlot : Control
 
 	private static Texture2D GetWeaponTexture(WeaponData weapon)
 	{
-		if (weapon == null || weapon.WeaponVisualPrefab == null) return null;
+		if (weapon == null) return null;
+		if (weapon.Icon != null && GodotObject.IsInstanceValid(weapon.Icon))
+		{
+			return weapon.Icon;
+		}
+		if (weapon.WeaponVisualPrefab == null) return null;
 
-		string effPath = weapon.GetEffectiveResourcePath();
+		string effPath = GameLogic.NormalizeWeaponResourcePath(weapon.GetEffectiveResourcePath());
 		string key = !string.IsNullOrEmpty(effPath) ? effPath : (weapon.WeaponName ?? "default");
-		if (s_weaponTexCache.TryGetValue(key, out var cached) && cached != null)
+		if (s_weaponTexCache.TryGetValue(key, out var cached) && GodotObject.IsInstanceValid(cached))
 		{
 			return cached;
 		}

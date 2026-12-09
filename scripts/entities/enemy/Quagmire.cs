@@ -47,7 +47,7 @@ public partial class Quagmire : Enemy
 		if (IsBoss && _inSlamTelegraph)
 		{
 			ProcessStatusDotsAndAuras(dt);
-			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root));
+			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root) || _statusManager.HasEffect(StatusEffectType.Disarm));
 			if (CurrentHealth <= 0 || _hasDied || Config == null || stunnedOrRooted)
 			{
 				_inSlamTelegraph = false;
@@ -77,8 +77,8 @@ public partial class Quagmire : Enemy
 			return;
 		}
 
-		float dist = GlobalPosition.DistanceTo(_player.GlobalPosition);
-		if (IsBoss && _bossSlamCooldown <= 0.0f && dist <= 135.0f)
+		float dist = GetCombatDistanceTo(_player);
+		if (!IsDisarmed && IsBoss && _bossSlamCooldown <= 0.0f && dist <= 135.0f && HasLineOfSightToPlayer())
 		{
 			_inSlamTelegraph = true;
 			_slamTelegraphTimer = 0.78f;
@@ -92,7 +92,7 @@ public partial class Quagmire : Enemy
 
 		UpdateMeleeChaseVelocity(delta, 12.0f, 30.0f, 1.0f, 0.05f);
 
-		if (_cancelAttackCooldown <= 0 && dist < Config.AttackRange)
+		if (!IsDisarmed && _cancelAttackCooldown <= 0 && dist < EffectiveAttackRange && HasLineOfSightToPlayer())
 		{
 			StartAttackPreparation();
 		}
@@ -110,7 +110,7 @@ public partial class Quagmire : Enemy
 
 		foreach (Player target in NetworkManager.GetAlivePlayers(GetTree()))
 		{
-			if (GlobalPosition.DistanceTo(target.GlobalPosition) <= BossSlamRadius)
+			if (GetCombatDistanceTo(target) <= BossSlamRadius && HasLineOfSightToPoint(target.GlobalPosition + new Vector2(0.0f, -6.0f)))
 			{
 				target.TakeDamage(Config.Damage * DamageMultiplier * 1.15f, GlobalPosition, 12.0f, true);
 				target.ApplyStatusEffect(StatusEffectType.Poison, 3.0f, 3.0f);
@@ -161,14 +161,22 @@ public partial class Quagmire : Enemy
 
 		if (Config != null)
 		{
-			float hitRadius = Config.AttackRange + 10.0f;
-			BroadcastBossSlamVfx(GlobalPosition, hitRadius, new Color(0.55f, 0.85f, 0.22f, 0.75f), 0.18f);
-			var sfx = GD.Load<AudioStream>("res://assets/sounds/shotgun_shot.wav");
-			if (sfx != null) GameResourceCache.PlayPooledSound(GetTree(), sfx, "SFX", 14, 0.65f);
+			float hitRadius = EffectiveAttackRange + 10.0f * Mathf.Max(1.0f, Scale.X);
+			if (IsBoss)
+			{
+				BroadcastBossSlamVfx(GlobalPosition, hitRadius, new Color(0.55f, 0.85f, 0.22f, 0.75f), 0.18f);
+				var sfx = GD.Load<AudioStream>("res://assets/sounds/shotgun_shot.wav");
+				if (sfx != null) GameResourceCache.PlayPooledSound(GetTree(), sfx, "SFX", 14, 0.65f);
+			}
+			else
+			{
+				Node host = GetTree()?.CurrentScene ?? GetParent();
+				host?.AddChild(new ExpandingRingVfx(GlobalPosition, hitRadius * 0.78f, new Color(0.52f, 0.82f, 0.24f, 0.50f), 0.15f));
+			}
 
 			foreach (Player target in NetworkManager.GetAlivePlayers(GetTree()))
 			{
-				if (GlobalPosition.DistanceTo(target.GlobalPosition) <= hitRadius)
+				if (GetCombatDistanceTo(target) <= hitRadius && HasLineOfSightToPoint(target.GlobalPosition + new Vector2(0.0f, -6.0f)))
 				{
 					// Knockback снижен с 5.0f до 2.5f (в диапазоне 0-4 для всех врагов кроме призрака)
 					target.TakeDamage(Config.Damage * DamageMultiplier, GlobalPosition, 2.5f, true);

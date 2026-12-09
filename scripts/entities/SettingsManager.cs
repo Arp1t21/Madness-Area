@@ -101,6 +101,34 @@ public static class SettingsManager
 		return fallback;
 	}
 
+	public static string FormatKeyDisplayName(Key key)
+	{
+		if (key == Key.None) return "UNBOUND";
+		return key switch
+		{
+			Key.Key0 => "0",
+			Key.Key1 => "1",
+			Key.Key2 => "2",
+			Key.Key3 => "3",
+			Key.Key4 => "4",
+			Key.Key5 => "5",
+			Key.Key6 => "6",
+			Key.Key7 => "7",
+			Key.Key8 => "8",
+			Key.Key9 => "9",
+			Key.Space => "SPACE",
+			Key.Ctrl => "CTRL",
+			Key.Alt => "ALT",
+			Key.Shift => "SHIFT",
+			Key.Escape => "ESC",
+			Key.Backspace => "BACKSPACE",
+			Key.Quoteleft => "`",
+			_ => key.ToString().StartsWith("Kp", StringComparison.Ordinal) && key.ToString().Length > 2
+				? "NUM " + key.ToString().Substring(2).ToUpperInvariant()
+				: key.ToString().ToUpperInvariant()
+		};
+	}
+
 	public static void EnsureLoaded()
 	{
 		if (_hasLoaded) return;
@@ -175,25 +203,21 @@ public static class SettingsManager
 		CoopPlayerName = NetworkManager.SanitizePlayerName(loadedName, "Adventurer");
 
 		var defaults = CreateDefaultKeyBinds();
-		var usedKeys = new HashSet<Key>();
 		var actions = new List<string>(KeyBinds.Keys);
+		var loadedBinds = new Dictionary<string, Key>(StringComparer.Ordinal);
 		foreach (var action in actions)
 		{
-			Key resolved = defaults.TryGetValue(action, out var defKey) ? defKey : Key.None;
 			if (config.HasSectionKey("Binds", action))
 			{
-				Key loadedKey = (Key)ReadInt(config, "Binds", action, (int)resolved);
-				if (loadedKey != Key.None && !ReservedStaticKeys.Contains(loadedKey) && !usedKeys.Contains(loadedKey))
-				{
-					resolved = loadedKey;
-				}
+				Key fallback = defaults.TryGetValue(action, out var defKey) ? defKey : Key.None;
+				loadedBinds[action] = (Key)ReadInt(config, "Binds", action, (int)fallback);
 			}
-			if (usedKeys.Contains(resolved))
-			{
-				resolved = defaults.TryGetValue(action, out var fallbackDef) ? fallbackDef : Key.None;
-			}
-			KeyBinds[action] = resolved;
-			if (resolved != Key.None) usedKeys.Add(resolved);
+		}
+
+		var resolvedBinds = GameLogic.ResolveLoadedKeyBinds(actions, defaults, loadedBinds, ReservedStaticKeys, Key.None);
+		foreach (var pair in resolvedBinds)
+		{
+			KeyBinds[pair.Key] = pair.Value;
 		}
 
 		ApplySettings();

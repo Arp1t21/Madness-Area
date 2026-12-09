@@ -83,10 +83,26 @@ public static class SaveManager
 		return true;
 	}
 
+	public static string SanitizeSlotId(string slotId)
+	{
+		if (string.IsNullOrWhiteSpace(slotId)) return "1";
+		var sb = new System.Text.StringBuilder(slotId.Length);
+		foreach (char c in slotId.Trim())
+		{
+			if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_')
+			{
+				sb.Append(c);
+				if (sb.Length >= 16) break;
+			}
+		}
+		return sb.Length > 0 ? sb.ToString() : "1";
+	}
+
 	public static WeaponData RestoreWeaponWithStats(string resourcePath, SavedWeaponStats stats, bool hasSingleWeaponUpgradesInSave = true)
 	{
-		if (string.IsNullOrEmpty(resourcePath)) return null;
-		var freshWeapon = GameDataRegistry.LoadFreshWeapon(resourcePath);
+		string normalizedPath = GameLogic.NormalizeWeaponResourcePath(resourcePath);
+		if (string.IsNullOrEmpty(normalizedPath)) return null;
+		var freshWeapon = GameDataRegistry.LoadFreshWeapon(normalizedPath);
 		if (freshWeapon == null) return null;
 		if (stats == null) return freshWeapon;
 
@@ -129,7 +145,7 @@ public static class SaveManager
 			var w = player.WeaponSlots[i]?.CurrentWeapon;
 			if (w != null)
 			{
-				save.WeaponResourcePaths.Add(w.GetEffectiveResourcePath());
+				save.WeaponResourcePaths.Add(GameLogic.NormalizeWeaponResourcePath(w.GetEffectiveResourcePath()));
 				save.WeaponSlotCustomStats.Add(CaptureWeaponStats(w));
 			}
 			else
@@ -184,7 +200,8 @@ public static class SaveManager
 	private static void NormalizeSaveData(SaveData data, string slotId)
 	{
 		if (data == null) return;
-		data.SlotId = string.IsNullOrEmpty(slotId) ? (data.SlotId ?? "1") : slotId;
+		data.SaveVersion = Math.Max(2, data.SaveVersion);
+		data.SlotId = SanitizeSlotId(string.IsNullOrEmpty(slotId) ? data.SlotId : slotId);
 		data.CharacterName = string.IsNullOrWhiteSpace(data.CharacterName) ? "Knight" : data.CharacterName;
 		data.CurrentLevelIndex = Math.Max(1, data.CurrentLevelIndex);
 		data.Coins = Math.Max(0, data.Coins);
@@ -219,9 +236,54 @@ public static class SaveManager
 		if (data.Ability2RadiusMultiplier <= 0.01f) data.Ability2RadiusMultiplier = 1.0f;
 
 		data.WeaponResourcePaths ??= new List<string>();
+		for (int i = 0; i < data.WeaponResourcePaths.Count; i++)
+		{
+			data.WeaponResourcePaths[i] = GameLogic.NormalizeWeaponResourcePath(data.WeaponResourcePaths[i]);
+		}
+
 		data.WeaponSlotCustomStats ??= new List<SavedWeaponStats>();
+		for (int i = 0; i < data.WeaponSlotCustomStats.Count; i++)
+		{
+			var s = data.WeaponSlotCustomStats[i];
+			if (s == null) continue;
+			s.Damage = Math.Clamp(s.Damage, 1, 50000);
+			s.AttackCooldown = SanitizeFloat(s.AttackCooldown, 0.5f, 0.03f, 30.0f);
+			s.MaxAmmo = Math.Clamp(s.MaxAmmo, 0, 9999);
+			s.ReloadTime = SanitizeFloat(s.ReloadTime, 1.5f, 0.05f, 30.0f);
+			s.ManaCost = SanitizeFloat(s.ManaCost, 0.0f, 0.0f, 5000.0f);
+			s.KnockbackForce = SanitizeFloat(s.KnockbackForce, 0.0f, 0.0f, 5000.0f);
+			if (s.BulletCount.HasValue) s.BulletCount = Math.Clamp(s.BulletCount.Value, 1, 64);
+			if (s.Spread.HasValue) s.Spread = SanitizeFloat(s.Spread.Value, 0.0f, 0.0f, 360.0f);
+			if (s.BulletSpeed.HasValue) s.BulletSpeed = SanitizeFloat(s.BulletSpeed.Value, 300.0f, 0.0f, 10000.0f);
+			if (s.SplashRadius.HasValue) s.SplashRadius = SanitizeFloat(s.SplashRadius.Value, 26.0f, 0.0f, 500.0f);
+			if (s.AppliedUpgrades != null)
+			{
+				s.AppliedUpgrades.RemoveAll(string.IsNullOrWhiteSpace);
+			}
+		}
+
 		data.ShopPurchaseCounts ??= new Dictionary<string, int>();
+		var cleanShopCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+		foreach (var kv in data.ShopPurchaseCounts)
+		{
+			if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value > 0)
+			{
+				cleanShopCounts[kv.Key] = Math.Clamp(kv.Value, 1, 999);
+			}
+		}
+		data.ShopPurchaseCounts = cleanShopCounts;
+
 		data.UnlockedRelics ??= new List<string>();
+		var cleanRelics = new List<string>(data.UnlockedRelics.Count);
+		var seenRelics = new HashSet<string>(StringComparer.Ordinal);
+		foreach (string r in data.UnlockedRelics)
+		{
+			if (!string.IsNullOrEmpty(r) && GameLogic.FindRelic(r) != null && seenRelics.Add(r))
+			{
+				cleanRelics.Add(r);
+			}
+		}
+		data.UnlockedRelics = cleanRelics;
 	}
 
 	private static SaveData TryLoadSaveFromPath(string path, string slotId)
@@ -250,27 +312,53 @@ public static class SaveManager
 
 	public static bool IsSaveCorrupted(string slotId)
 	{
-		string primaryPath = $"user://save_{slotId}.json";
-		string backupPath = $"user://save_{slotId}.json.bak";
+		string cleanSlot = SanitizeSlotId(slotId);
+		string primaryPath = $"user://save_{cleanSlot}.json";
+		string backupPath = $"user://save_{cleanSlot}.json.bak";
 		bool anyFileExists = FileAccess.FileExists(primaryPath) || FileAccess.FileExists(backupPath);
 		if (!anyFileExists) return false;
-		return LoadSave(slotId) == null;
+		return LoadSave(cleanSlot) == null;
 	}
 
 	public static SaveData LoadSave(string slotId)
 	{
-		string primaryPath = $"user://save_{slotId}.json";
-		SaveData primary = TryLoadSaveFromPath(primaryPath, slotId);
+		string cleanSlot = SanitizeSlotId(slotId);
+		string primaryPath = $"user://save_{cleanSlot}.json";
+		SaveData primary = TryLoadSaveFromPath(primaryPath, cleanSlot);
 		if (primary != null) return primary;
 
-		string backupPath = $"user://save_{slotId}.json.bak";
-		SaveData backup = TryLoadSaveFromPath(backupPath, slotId);
+		string backupPath = $"user://save_{cleanSlot}.json.bak";
+		SaveData backup = TryLoadSaveFromPath(backupPath, cleanSlot);
 		if (backup != null)
 		{
-			GD.PushWarning($"[SaveManager] Primary save for slot {slotId} was unreadable; recovered from backup.");
+			GD.PushWarning($"[SaveManager] Primary save for slot {cleanSlot} was unreadable; recovered from backup and repaired primary file.");
+			TryRepairPrimaryFromBackup(cleanSlot, backup);
 			return backup;
 		}
 		return null;
+	}
+
+	private static void TryRepairPrimaryFromBackup(string cleanSlot, SaveData backup)
+	{
+		try
+		{
+			string json = JsonSerializer.Serialize(backup);
+			string primaryPath = $"user://save_{cleanSlot}.json";
+			string tmpPath = $"user://save_{cleanSlot}.json.tmp";
+			using (var file = FileAccess.Open(tmpPath, FileAccess.ModeFlags.Write))
+			{
+				if (file == null) return;
+				file.StoreString(json);
+				file.Flush();
+			}
+			string primaryGlobal = ProjectSettings.GlobalizePath(primaryPath);
+			string tmpGlobal = ProjectSettings.GlobalizePath(tmpPath);
+			System.IO.File.Move(tmpGlobal, primaryGlobal, overwrite: true);
+		}
+		catch (Exception e)
+		{
+			GD.PrintErr($"[SaveManager] Failed to self-heal primary save for slot {cleanSlot}: {e.Message}");
+		}
 	}
 
 	public static void SaveGame(SaveData data)
@@ -325,9 +413,10 @@ public static class SaveManager
 
 	public static void DeleteSave(string slotId)
 	{
+		string cleanSlot = SanitizeSlotId(slotId);
 		foreach (string suffix in new[] { "", ".bak", ".tmp" })
 		{
-			string path = $"user://save_{slotId}.json{suffix}";
+			string path = $"user://save_{cleanSlot}.json{suffix}";
 			if (FileAccess.FileExists(path))
 			{
 				string globalPath = ProjectSettings.GlobalizePath(path);

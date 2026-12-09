@@ -45,7 +45,7 @@ public partial class BigDemon : Enemy
 		{
 			RefreshNearestTarget();
 			ProcessStatusDotsAndAuras(dt);
-			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root));
+			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root) || _statusManager.HasEffect(StatusEffectType.Disarm));
 			if (CurrentHealth <= 0 || _hasDied || Config == null || _player == null || !GodotObject.IsInstanceValid(_player) || _player.IsDead || stunnedOrRooted)
 			{
 				_inTelegraph = false;
@@ -67,35 +67,47 @@ public partial class BigDemon : Enemy
 		if (IsBoss && _specialDashTimer > 0.0f)
 		{
 			ProcessStatusDotsAndAuras(dt);
-			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root));
+			bool stunnedOrRooted = _statusManager != null && (_statusManager.HasEffect(StatusEffectType.Stun) || _statusManager.HasEffect(StatusEffectType.Root) || _statusManager.HasEffect(StatusEffectType.Disarm));
 			if (CurrentHealth <= 0 || _hasDied || Config == null || stunnedOrRooted)
 			{
 				_specialDashTimer = 0.0f;
+				CollisionMask = 1 | 32 | 64;
 				Velocity = Vector2.Zero;
 				return;
 			}
 
+			// Во время рывка босс пролетает сквозь тела игроков/мобов, упираясь только в стены (слой 1)
+			CollisionMask = 1;
 			_specialDashTimer -= dt;
 			float dashSpeed = (BossDashLength / BossDashDuration) * GetEnemySpeedMultiplier();
 			Velocity = _telegraphDir * dashSpeed;
 			MoveAndSlide();
+			float scaledDashHitRadius = BossDashHitRadius * Mathf.Max(1.0f, Scale.X);
 			foreach (Player target in NetworkManager.GetAlivePlayers(GetTree()))
 			{
 				if (_dashHitPlayers.Contains(target.GetInstanceId())) continue;
-				if (GlobalPosition.DistanceTo(target.GlobalPosition) <= BossDashHitRadius)
+				if (GetCombatDistanceTo(target) <= scaledDashHitRadius)
 				{
 					_dashHitPlayers.Add(target.GetInstanceId());
 					target.TakeDamage(Config.Damage * DamageMultiplier * 1.15f, GlobalPosition, 12.0f, true);
 					target.ApplyStatusEffect(StatusEffectType.Burn, 2.5f, 2.5f);
 				}
 			}
+			if (_specialDashTimer <= 0.0f)
+			{
+				CollisionMask = 1 | 32 | 64;
+			}
 			return;
+		}
+		else if (CollisionMask == 1)
+		{
+			CollisionMask = 1 | 32 | 64;
 		}
 
 		if (StepEnemyActionState(delta))
 		{
-			float playerDist = GlobalPosition.DistanceTo(_player.GlobalPosition);
-			if (IsBoss && _specialCooldown <= 0.0f && playerDist >= 28.0f && playerDist <= 220.0f)
+			float playerDist = GetCombatDistanceTo(_player);
+			if (!IsDisarmed && IsBoss && _specialCooldown <= 0.0f && playerDist >= 24.0f && playerDist <= 220.0f)
 			{
 				BeginBossTelegraph();
 				return;
@@ -110,9 +122,9 @@ public partial class BigDemon : Enemy
 			float speedMult = _chargeTimer > 0 ? 1.75f : 1.0f;
 			UpdateMeleeChaseVelocity(delta, 10.0f, 32.0f, speedMult, 0.12f);
 
-			if (_cancelAttackCooldown <= 0 && _attackController != null && _attackController.CanAttack())
+			if (!IsDisarmed && _cancelAttackCooldown <= 0 && _attackController != null && _attackController.CanAttack())
 			{
-				if (playerDist < Config.AttackRange)
+				if (playerDist < EffectiveAttackRange)
 				{
 					StartAttackPreparation();
 				}

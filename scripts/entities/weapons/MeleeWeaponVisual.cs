@@ -55,11 +55,7 @@ public partial class MeleeWeaponVisual : Node2D
 		
 		// ГИСТЕРЕЗИС (Предотвращение дребезга)
 		bool currentFlip = ownerSpriteValid && _ownerSprite.FlipH;
-		bool isLeft = currentFlip;
-		float absAngleDeg = Mathf.Abs(Mathf.RadToDeg(angleToOwner));
-		
-		if (absAngleDeg > 100) isLeft = true;
-		else if (absAngleDeg < 80) isLeft = false;
+		bool isLeft = GameLogic.ResolveWeaponFlipH(angleToOwner, currentFlip);
 
 		// Сбрасываем поворот спрайта, когда не атакуем, чтобы он не застревал в угле анимации
 		if (!isAttacking && _sprite != null && GodotObject.IsInstanceValid(_sprite)) {

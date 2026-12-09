@@ -14,6 +14,8 @@ public partial class WaveManager : Node2D
 	private int _rangedSpawnedThisWave = 0;
 	private bool _isSpawning = false;
 	private bool _waveInProgress = false;
+	private CanvasLayer _activeYouWonBanner;
+	private readonly System.Collections.Generic.HashSet<ulong> _trackedWaveEnemies = new System.Collections.Generic.HashSet<ulong>();
 
 	public bool WaveInProgress => _waveInProgress;
 	public int CurrentWave => _currentWave;
@@ -31,15 +33,36 @@ public partial class WaveManager : Node2D
 	private bool IsCoopSession => NetworkManager.Instance != null && NetworkManager.Instance.IsCoopSession;
 	private bool IsServerAuthority => !IsCoopSession || (NetworkManager.Instance?.IsServerAuthority ?? true);
 
-	public async void StartNextWave()
+	public void ResetForNewFloor(int floorIndex)
 	{
-		if (!IsServerAuthority) return;
-		if (_waveInProgress || Engine.TimeScale == 0) return;
+		_waveInProgress = false;
+		_isSpawning = false;
+		_enemiesToSpawn = 0;
+		_enemiesAlive = 0;
+		_trackedWaveEnemies.Clear();
+		_rangedSkippedThisWave = 0;
+		_rangedSpawnedThisWave = 0;
+		_currentWave = Math.Max(0, floorIndex - 1);
+		if (_activeYouWonBanner != null && GodotObject.IsInstanceValid(_activeYouWonBanner))
+		{
+			_activeYouWonBanner.QueueFree();
+		}
+		_activeYouWonBanner = null;
+	}
+
+	public bool StartNextWave()
+	{
+		if (!IsServerAuthority) return false;
+		if (_waveInProgress) return true;
+		if (Engine.TimeScale <= 0.0001f) return false;
+
 		_waveInProgress = true;
 		_rangedSkippedThisWave = 0;
 		_rangedSpawnedThisWave = 0;
+		_trackedWaveEnemies.Clear();
 
 		var level = GetTree().GetFirstNodeInGroup("Level") as Level;
+		int expectedFloorGenId = level != null ? level.FloorGenerationId : 0;
 		if (level != null)
 		{
 			_currentWave = level.CurrentLevelIndex;
@@ -49,12 +72,18 @@ public partial class WaveManager : Node2D
 			_currentWave++;
 		}
 
-		MusicManager.Instance?.PlayMusic("res://assets/sounds/doom_22. Damnation.mp3");
+		MusicManager.Instance?.PlayMusic(MusicManager.CombatTrackPath);
 		if (IsCoopSession)
 		{
 			Rpc(nameof(RpcOnWaveStarted), _currentWave);
 		}
 
+		RunWaveSpawnLoopAsync(level, expectedFloorGenId);
+		return true;
+	}
+
+	private async void RunWaveSpawnLoopAsync(Level level, int expectedFloorGenId)
+	{
 		bool isBossWave = (_currentWave % 5 == 0);
 		var evt = level != null ? level.CurrentFloorEvent : GameLogic.FloorEventType.None;
 		int enemyCount = level != null
@@ -79,6 +108,8 @@ public partial class WaveManager : Node2D
 			if (tree == null) return;
 			await ToSignal(tree.CreateTimer(spawnDelay, processAlways: false), "timeout");
 			if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
+			if (!_waveInProgress) return;
+			if (level != null && (!GodotObject.IsInstanceValid(level) || level.FloorGenerationId != expectedFloorGenId)) return;
 
 			bool spawnAsBoss = isBossWave && (i == enemyCount - 1);
 			bool forceImp = !spawnAsBoss && extraImps > 0 && i >= (enemyCount - extraImps - (isBossWave ? 1 : 0));
@@ -91,6 +122,7 @@ public partial class WaveManager : Node2D
 			SpawnEnemy(spawnAsBoss, forceImp, evt == GameLogic.FloorEventType.MarksmanAmbush || forceAmbushRanged, forceAmbushRanged, makeElite);
 		}
 
+		if (level != null && (!GodotObject.IsInstanceValid(level) || level.FloorGenerationId != expectedFloorGenId)) return;
 		_isSpawning = false;
 		CheckWaveCleared(Vector2.Zero);
 	}
@@ -201,7 +233,8 @@ public partial class WaveManager : Node2D
 		else if (targetPlayer != null)
 		{
 			float angle = (float)GD.RandRange(0, Math.PI * 2);
-			spawnPos = targetPlayer.GlobalPosition + new Vector2((float)Math.Cos(angle), (float)Math.Sin(angle)) * 60.0f;
+			Vector2 candidate = targetPlayer.GlobalPosition + new Vector2((float)Math.Cos(angle), (float)Math.Sin(angle)) * 60.0f;
+			spawnPos = level != null ? level.FindNearestFreeSpot(candidate) : candidate;
 		}
 
 		int eliteModInt = -1;
@@ -285,19 +318,82 @@ public partial class WaveManager : Node2D
 
 		if (isServerSpawn)
 		{
-			_enemiesAlive++;
-			enemy.TreeExiting += () => OnEnemyDied(enemy);
+			TrackActiveWaveEnemy(enemy);
 		}
 	}
 
-	private void OnEnemyDied(Node2D enemy)
+	public void RegisterExtraActiveEnemy(Enemy enemy)
+	{
+		if (!IsServerAuthority || !_waveInProgress || enemy == null || !GodotObject.IsInstanceValid(enemy)) return;
+		TrackActiveWaveEnemy(enemy);
+	}
+
+	private void TrackActiveWaveEnemy(Node2D enemy)
+	{
+		if (enemy == null || !GodotObject.IsInstanceValid(enemy)) return;
+		ulong id = enemy.GetInstanceId();
+		if (!_trackedWaveEnemies.Add(id)) return;
+		_enemiesAlive++;
+		enemy.TreeExiting += () => OnEnemyDied(enemy, id);
+	}
+
+	public void ServerSendLateWaveSyncToPeer(long peerId, int floorIndex)
+	{
+		if (!IsCoopSession || !IsServerAuthority || peerId <= 1) return;
+		if (_waveInProgress)
+		{
+			RpcId(peerId, nameof(RpcOnWaveStarted), _currentWave > 0 ? _currentWave : floorIndex);
+		}
+		foreach (Enemy enemy in Enemy.GetCachedAliveEnemies(GetTree()))
+		{
+			if (enemy == null || !GodotObject.IsInstanceValid(enemy) || enemy.NetId <= 0 || enemy.HasDied || enemy.CurrentHealth <= 0) continue;
+			if (enemy is MimicEnemy)
+			{
+				RpcId(peerId, nameof(RpcSpawnLateMimic), enemy.NetId, enemy.GlobalPosition, floorIndex);
+				continue;
+			}
+			string scenePath = !string.IsNullOrEmpty(enemy.SceneFilePath) ? enemy.SceneFilePath : ResolveEnemyScenePath(enemy);
+			int eliteInt = (!enemy.IsBoss && enemy.IsElite) ? (int)enemy.ActiveEliteModifier : -1;
+			RpcId(peerId, nameof(RpcSpawnEnemy), enemy.NetId, scenePath, enemy.GlobalPosition, enemy.IsBoss, eliteInt, floorIndex);
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSpawnLateMimic(int netId, Vector2 pos, int floorIndex)
+	{
+		if (Multiplayer.GetRemoteSenderId() != 1) return;
+		Node parent = GetParent();
+		if (parent == null || parent.GetNodeOrNull($"Enemy_{netId}") != null) return;
+		var mimic = new MimicEnemy(floorIndex)
+		{
+			NetId = netId,
+			Name = $"Enemy_{netId}",
+			GlobalPosition = pos
+		};
+		parent.AddChild(mimic);
+	}
+
+	private static string ResolveEnemyScenePath(Enemy enemy) => enemy switch
+	{
+		BigDemon => "res://scene/actors/big_demon.tscn",
+		Quagmire => "res://scene/actors/quagmire.tscn",
+		Ghost => "res://scene/actors/ghost.tscn",
+		DarkCultist => "res://scene/actors/dark_cultist.tscn",
+		Archer => "res://scene/actors/archer.tscn",
+		Chort => "res://scene/actors/chort.tscn",
+		_ => "res://scene/actors/orc_warrior.tscn"
+	};
+
+	private void OnEnemyDied(Node2D enemy, ulong trackedId)
 	{
 		if (!IsServerAuthority) return;
 		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || IsQueuedForDeletion()) return;
-		if (enemy is Enemy e && !e.HasDied && e.CurrentHealth > 0) return;
+		if (!_trackedWaveEnemies.Remove(trackedId)) return;
 
 		_enemiesAlive = Mathf.Max(0, _enemiesAlive - 1);
-		Vector2 lastEnemyPos = IsInstanceValid(enemy) ? enemy.GlobalPosition : Vector2.Zero;
+		Vector2 lastEnemyPos = (enemy is Enemy deadE && deadE.HasDied && IsInstanceValid(enemy))
+			? enemy.GlobalPosition
+			: Vector2.Zero;
 
 		CallDeferred(nameof(CheckWaveCleared), lastEnemyPos);
 	}
@@ -347,6 +443,7 @@ public partial class WaveManager : Node2D
 	private void ApplyWaveClearedEffects(Vector2 chestPos, Vector2 stairsPos)
 	{
 		_waveInProgress = false;
+		MusicManager.Instance?.PlayMusic(MusicManager.AmbientTrackPath);
 		GD.Print($"Wave {_currentWave} cleared!");
 
 		ShowYouWon();
@@ -370,29 +467,29 @@ public partial class WaveManager : Node2D
 		int dropStep = levelIndex / 3;
 		switch (dropStep)
 		{
-			case 1: return "res://data/waepons/revolver.tres";
-			case 2: return "res://data/waepons/shotgun.tres";
-			case 3: return "res://data/waepons/katana.tres";
-			case 4: return "res://data/waepons/laser_cannon.tres";
-			case 5: return "res://data/waepons/auto_rifle.tres";
-			case 6: return "res://data/waepons/double_axe.tres";
-			case 7: return "res://data/waepons/hunter_bow.tres";
-			case 8: return "res://data/waepons/greatsword.tres";
-			case 9: return "res://data/waepons/knight_sword.tres";
+			case 1: return "res://data/weapons/revolver.tres";
+			case 2: return "res://data/weapons/shotgun.tres";
+			case 3: return "res://data/weapons/katana.tres";
+			case 4: return "res://data/weapons/laser_cannon.tres";
+			case 5: return "res://data/weapons/auto_rifle.tres";
+			case 6: return "res://data/weapons/double_axe.tres";
+			case 7: return "res://data/weapons/hunter_bow.tres";
+			case 8: return "res://data/weapons/greatsword.tres";
+			case 9: return "res://data/weapons/knight_sword.tres";
 			default:
 			{
 				string[] pool = new[]
 				{
-					"res://data/waepons/katana.tres",
-					"res://data/waepons/double_axe.tres",
-					"res://data/waepons/greatsword.tres",
-					"res://data/waepons/knight_sword.tres",
-					"res://data/waepons/hunter_bow.tres",
-					"res://data/waepons/auto_rifle.tres",
-					"res://data/waepons/shotgun.tres",
-					"res://data/waepons/revolver.tres",
-					"res://data/waepons/magic_staff.tres",
-					"res://data/waepons/laser_cannon.tres"
+					"res://data/weapons/katana.tres",
+					"res://data/weapons/double_axe.tres",
+					"res://data/weapons/greatsword.tres",
+					"res://data/weapons/knight_sword.tres",
+					"res://data/weapons/hunter_bow.tres",
+					"res://data/weapons/auto_rifle.tres",
+					"res://data/weapons/shotgun.tres",
+					"res://data/weapons/revolver.tres",
+					"res://data/weapons/magic_staff.tres",
+					"res://data/weapons/laser_cannon.tres"
 				};
 				return pool[GD.Randi() % pool.Length];
 			}
@@ -405,7 +502,12 @@ public partial class WaveManager : Node2D
 		int floorIdx = level != null ? level.CurrentLevelIndex : 1;
 		bool isBossFloor = GameLogic.IsMilestoneRelicFloor(floorIdx);
 
-		var canvas = new CanvasLayer { Layer = 8 };
+		if (_activeYouWonBanner != null && GodotObject.IsInstanceValid(_activeYouWonBanner))
+		{
+			_activeYouWonBanner.QueueFree();
+		}
+		var canvas = new CanvasLayer { Name = "WaveClearedBanner", Layer = 8 };
+		_activeYouWonBanner = canvas;
 		var rootControl = new Control
 		{
 			MouseFilter = Control.MouseFilterEnum.Ignore

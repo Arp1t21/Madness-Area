@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 
 /// <summary>
 /// Shared dark-fantasy Obsidian &amp; Aged Brass UI styling, pixel-art shaders,
@@ -29,6 +30,25 @@ public static class DungeonVisuals
 	private static Shader _hitFlashShader;
 	private static Shader _vignetteShader;
 	private static Shader _damageVignetteShader;
+	private static readonly System.Collections.Generic.Dictionary<string, ShaderMaterial> s_vignetteMaterialCache =
+		new System.Collections.Generic.Dictionary<string, ShaderMaterial>(StringComparer.Ordinal);
+	private static readonly System.Collections.Generic.Dictionary<string, Texture2D> s_uiIconTexCache =
+		new System.Collections.Generic.Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+
+	public static void ClearCaches()
+	{
+		_groundShadowTex = null;
+		_pixelSquareTex = null;
+		_softOrbTex = null;
+		_hitFlashShader = null;
+		_vignetteShader = null;
+		_damageVignetteShader = null;
+		s_vignetteMaterialCache.Clear();
+		CachedParticleGradients.Clear();
+		FloatingText.ClearPool();
+		s_uiIconTexCache.Clear();
+		s_relicIconCache.Clear();
+	}
 
 	public static StyleBoxFlat CreatePanelStyle(
 		Color bg,
@@ -391,7 +411,7 @@ public static class DungeonVisuals
 
 	public static Texture2D GetGroundShadowTexture()
 	{
-		if (_groundShadowTex != null) return _groundShadowTex;
+		if (_groundShadowTex != null && GodotObject.IsInstanceValid(_groundShadowTex)) return _groundShadowTex;
 
 		const int w = 24;
 		const int h = 12;
@@ -422,7 +442,7 @@ public static class DungeonVisuals
 
 	public static Texture2D GetPixelSquareTexture()
 	{
-		if (_pixelSquareTex != null) return _pixelSquareTex;
+		if (_pixelSquareTex != null && GodotObject.IsInstanceValid(_pixelSquareTex)) return _pixelSquareTex;
 		var img = Image.CreateEmpty(2, 2, false, Image.Format.Rgba8);
 		img.Fill(Colors.White);
 		_pixelSquareTex = ImageTexture.CreateFromImage(img);
@@ -431,7 +451,7 @@ public static class DungeonVisuals
 
 	public static Texture2D GetSoftOrbTexture()
 	{
-		if (_softOrbTex != null) return _softOrbTex;
+		if (_softOrbTex != null && GodotObject.IsInstanceValid(_softOrbTex)) return _softOrbTex;
 		const int size = 16;
 		var img = Image.CreateEmpty(size, size, false, Image.Format.Rgba8);
 		float c = (size - 1) * 0.5f;
@@ -453,8 +473,13 @@ public static class DungeonVisuals
 
 	public static Shader GetHitFlashShader()
 	{
-		if (_hitFlashShader != null) return _hitFlashShader;
-		_hitFlashShader = new Shader
+		if (_hitFlashShader != null && GodotObject.IsInstanceValid(_hitFlashShader)) return _hitFlashShader;
+		const string shaderPath = "res://assets/shaders/hit_flash.gdshader";
+		if (ResourceLoader.Exists(shaderPath))
+		{
+			_hitFlashShader = GD.Load<Shader>(shaderPath);
+		}
+		_hitFlashShader ??= new Shader
 		{
 			Code = @"shader_type canvas_item;
 uniform vec4 flash_color : source_color = vec4(1.0, 0.96, 0.92, 1.0);
@@ -464,11 +489,12 @@ uniform float shadow_lift : hint_range(0.0, 0.25) = 0.0;
 
 void fragment() {
 	vec4 tex = texture(TEXTURE, UV) * COLOR;
-	float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+	float lum = dot(clamp(tex.rgb, vec3(0.0), vec3(1.0)), vec3(0.299, 0.587, 0.114));
 	float mask = smoothstep(0.04, 0.22, lum);
-	vec3 lit = clamp(tex.rgb * brightness, vec3(0.0), vec3(1.0));
-	lit = clamp(lit + (vec3(1.0) - lit) * (shadow_lift * mask), vec3(0.0), vec3(1.0));
-	vec3 col = mix(lit, flash_color.rgb, flash_amount);
+	vec3 lit = max(tex.rgb * brightness, vec3(0.0));
+	vec3 clamped_lit = clamp(lit, vec3(0.0), vec3(1.0));
+	lit += (vec3(1.0) - clamped_lit) * (shadow_lift * mask);
+	vec3 col = mix(lit, flash_color.rgb, clamp(flash_amount, 0.0, 1.0));
 	COLOR = vec4(col, tex.a);
 }"
 		};
@@ -486,9 +512,14 @@ void fragment() {
 
 	public static ShaderMaterial GetVignetteMaterial(float intensity = 0.42f, float softness = 0.48f, Color? color = null)
 	{
-		if (_vignetteShader == null)
+		if (_vignetteShader == null || !GodotObject.IsInstanceValid(_vignetteShader))
 		{
-			_vignetteShader = new Shader
+			const string shaderPath = "res://assets/shaders/vignette.gdshader";
+			if (ResourceLoader.Exists(shaderPath))
+			{
+				_vignetteShader = GD.Load<Shader>(shaderPath);
+			}
+			_vignetteShader ??= new Shader
 			{
 				Code = @"shader_type canvas_item;
 uniform float intensity : hint_range(0.0, 1.0) = 0.42;
@@ -503,18 +534,30 @@ void fragment() {
 }"
 			};
 		}
+		Color resolvedCol = color ?? new Color(0.01f, 0.01f, 0.025f, 1.0f);
+		string key = $"{Mathf.RoundToInt(intensity * 1000f)}|{Mathf.RoundToInt(softness * 1000f)}|{resolvedCol.ToHtml()}";
+		if (s_vignetteMaterialCache.TryGetValue(key, out var cachedMat) && cachedMat != null && GodotObject.IsInstanceValid(cachedMat))
+		{
+			return cachedMat;
+		}
 		var mat = new ShaderMaterial { Shader = _vignetteShader };
 		mat.SetShaderParameter("intensity", intensity);
 		mat.SetShaderParameter("softness", softness);
-		mat.SetShaderParameter("vignette_color", color ?? new Color(0.01f, 0.01f, 0.025f, 1.0f));
+		mat.SetShaderParameter("vignette_color", resolvedCol);
+		s_vignetteMaterialCache[key] = mat;
 		return mat;
 	}
 
 	public static ShaderMaterial GetDamageVignetteMaterial()
 	{
-		if (_damageVignetteShader == null)
+		if (_damageVignetteShader == null || !GodotObject.IsInstanceValid(_damageVignetteShader))
 		{
-			_damageVignetteShader = new Shader
+			const string shaderPath = "res://assets/shaders/damage_vignette.gdshader";
+			if (ResourceLoader.Exists(shaderPath))
+			{
+				_damageVignetteShader = GD.Load<Shader>(shaderPath);
+			}
+			_damageVignetteShader ??= new Shader
 			{
 				Code = @"shader_type canvas_item;
 uniform float flash_amount : hint_range(0.0, 1.0) = 0.0;
@@ -571,6 +614,26 @@ void fragment() {
 		return shadow;
 	}
 
+	private static readonly Dictionary<ulong, Gradient> CachedParticleGradients = new(64);
+
+	private static Gradient GetCachedTwoStopGradient(Color startColor, Color endColor)
+	{
+		ulong key = ((ulong)startColor.ToRgba32() << 32) | endColor.ToRgba32();
+		if (CachedParticleGradients.TryGetValue(key, out Gradient existing) && GodotObject.IsInstanceValid(existing))
+		{
+			return existing;
+		}
+		if (CachedParticleGradients.Count >= 64)
+		{
+			CachedParticleGradients.Clear();
+		}
+		var grad = new Gradient();
+		grad.SetColor(0, startColor);
+		grad.SetColor(1, endColor);
+		CachedParticleGradients[key] = grad;
+		return grad;
+	}
+
 	public static void SpawnImpactSparks(
 		Node worldParent,
 		Vector2 worldPos,
@@ -604,10 +667,7 @@ void fragment() {
 			Color = color
 		};
 
-		var grad = new Gradient();
-		grad.SetColor(0, color.Lightened(0.35f));
-		grad.SetColor(1, new Color(color.R, color.G, color.B, 0f));
-		particles.ColorRamp = grad;
+		particles.ColorRamp = GetCachedTwoStopGradient(color.Lightened(0.35f), new Color(color.R, color.G, color.B, 0f));
 
 		worldParent.AddChild(particles);
 
@@ -696,10 +756,7 @@ void fragment() {
 			Color = c
 		};
 
-		var grad = new Gradient();
-		grad.SetColor(0, c);
-		grad.SetColor(1, new Color(c.R, c.G, c.B, 0f));
-		particles.ColorRamp = grad;
+		particles.ColorRamp = GetCachedTwoStopGradient(c, new Color(c.R, c.G, c.B, 0f));
 
 		worldParent.AddChild(particles);
 		var timer = worldParent.GetTree().CreateTimer(0.32f, processAlways: false);
@@ -731,6 +788,43 @@ void fragment() {
 	private static readonly System.Collections.Generic.Dictionary<string, Texture2D> s_relicIconCache =
 		new System.Collections.Generic.Dictionary<string, Texture2D>(StringComparer.Ordinal);
 
+	public static string GetRelicIconPath(string relicId) => relicId switch
+	{
+		GameLogic.RelicPrismLens => "res://assets/ui/shop_icons/piercing.png",
+		GameLogic.RelicRicochet => "res://assets/ui/shop_icons/velocity_core.png",
+		GameLogic.RelicEmberCore => "res://assets/ui/shop_icons/ability_q.png",
+		GameLogic.RelicVenomCoat => "res://assets/ui/shop_icons/mana_harmony.png",
+		GameLogic.RelicCrimsonEdge => "res://assets/ui/shop_icons/fury_draught.png",
+		GameLogic.RelicChainSpark => "res://assets/ui/shop_icons/multishot.png",
+		GameLogic.RelicFrostAegis => "res://assets/ui/shop_icons/ability_v.png",
+		GameLogic.RelicVampiricFang => "res://assets/ui/shop_icons/crimson_elixir.png",
+		GameLogic.RelicVolatileSigil => "res://assets/ui/shop_icons/impact_core.png",
+		_ => null
+	};
+
+	public static Texture2D LoadCachedUiTexture(string resourcePath)
+	{
+		if (string.IsNullOrEmpty(resourcePath)) return null;
+		if (s_uiIconTexCache.TryGetValue(resourcePath, out var cached) && cached != null && GodotObject.IsInstanceValid(cached))
+		{
+			return cached;
+		}
+		if (!ResourceLoader.Exists(resourcePath)) return null;
+		var loaded = GD.Load<Texture2D>(resourcePath);
+		if (loaded != null && GodotObject.IsInstanceValid(loaded))
+		{
+			s_uiIconTexCache[resourcePath] = loaded;
+		}
+		return loaded;
+	}
+
+	public static Texture2D ResolveRelicDisplayIcon(string relicId)
+	{
+		string path = GetRelicIconPath(relicId);
+		var tex = LoadCachedUiTexture(path);
+		return tex ?? GetRelicIconTexture(relicId);
+	}
+
 	/// <summary>
 	/// Returns a cached bespoke 16x16 crisp pixel-art icon for each passive Relic.
 	/// Shared between the Milestone Relic Sanctum cards and the HUD Relic tray.
@@ -738,7 +832,7 @@ void fragment() {
 	public static Texture2D GetRelicIconTexture(string relicId)
 	{
 		string key = string.IsNullOrEmpty(relicId) ? "default" : relicId;
-		if (s_relicIconCache.TryGetValue(key, out var cached) && cached != null)
+		if (s_relicIconCache.TryGetValue(key, out var cached) && cached != null && GodotObject.IsInstanceValid(cached))
 		{
 			return cached;
 		}

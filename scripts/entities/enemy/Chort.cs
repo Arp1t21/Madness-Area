@@ -24,13 +24,13 @@ public partial class Chort : Enemy
 	{
 		if (StepEnemyActionState(delta))
 		{
-			float playerDist = GlobalPosition.DistanceTo(_player.GlobalPosition);
+			float playerDist = GetCombatDistanceTo(_player);
 			float speedMult = (playerDist < 120.0f && playerDist > 30.0f) ? 1.25f : 1.0f;
 			UpdateMeleeChaseVelocity(delta, 14.0f, 25.0f, speedMult, 0.14f);
 
-			if (_cancelAttackCooldown <= 0 && _attackController != null && _attackController.CanAttack())
+			if (!IsDisarmed && _cancelAttackCooldown <= 0 && _attackController != null && _attackController.CanAttack())
 			{
-				if (playerDist < Config.AttackRange)
+				if (playerDist < EffectiveAttackRange)
 				{
 					StartAttackPreparation();
 				}

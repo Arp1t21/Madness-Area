@@ -18,11 +18,17 @@ public static class GameResourceCache
 	private static readonly Dictionary<string, GradientTexture2D> _radialGlowTextures =
 		new Dictionary<string, GradientTexture2D>();
 
+	private static readonly Dictionary<string, FontVariation> _fontVariations =
+		new Dictionary<string, FontVariation>();
+
 	private static readonly Dictionary<string, List<AudioStreamPlayer>> _audioPools =
 		new Dictionary<string, List<AudioStreamPlayer>>();
 
 	private static readonly Dictionary<string, int> _audioRoundRobin =
 		new Dictionary<string, int>();
+
+	private static readonly Dictionary<ulong, ulong> _audioReservedEngineFrame =
+		new Dictionary<ulong, ulong>();
 
 	private static Node _audioPoolHost;
 
@@ -33,8 +39,15 @@ public static class GameResourceCache
 		_unshadedMaterial = null;
 		_lightOnlyMaterial = null;
 		_radialGlowTextures.Clear();
+		_fontVariations.Clear();
 		_audioPools.Clear();
 		_audioRoundRobin.Clear();
+		_audioReservedEngineFrame.Clear();
+		if (_audioPoolHost != null && GodotObject.IsInstanceValid(_audioPoolHost))
+		{
+			_audioPoolHost.QueueFree();
+		}
+		_audioPoolHost = null;
 	}
 
 	public static Font GetSilverFont()
@@ -117,7 +130,7 @@ public static class GameResourceCache
 	}
 
 	/// <summary>
-	/// Creates a single-layer FontVariation that preserves vertical centering alongside styling overrides.
+	/// Creates (or returns a cached) single-layer FontVariation that preserves vertical centering alongside styling overrides.
 	/// </summary>
 	public static Font CreateFontVariation(
 		Font baseFont,
@@ -126,17 +139,26 @@ public static class GameResourceCache
 		int spacingTop = 0,
 		int spacingBottom = 0)
 	{
-		if (baseFont == null) return null;
+		if (baseFont == null || !GodotObject.IsInstanceValid(baseFont)) return null;
 		Font rootBase = (Font)UnwrapFontFile(baseFont) ?? baseFont;
-		return new FontVariation
+		float baseline = GetCenteredBaselineOffset(baseFont);
+		string key = $"{rootBase.GetInstanceId()}|{Mathf.RoundToInt(baseline * 10000f)}|{Mathf.RoundToInt(embolden * 1000f)}|{spacingGlyph}|{spacingTop}|{spacingBottom}";
+		if (_fontVariations.TryGetValue(key, out var cached) && cached != null && GodotObject.IsInstanceValid(cached))
+		{
+			return cached;
+		}
+
+		var created = new FontVariation
 		{
 			BaseFont = rootBase,
-			BaselineOffset = GetCenteredBaselineOffset(baseFont),
+			BaselineOffset = baseline,
 			VariationEmbolden = embolden,
 			SpacingGlyph = spacingGlyph,
 			SpacingTop = spacingTop,
 			SpacingBottom = spacingBottom
 		};
+		_fontVariations[key] = created;
+		return created;
 	}
 
 	public static CanvasItemMaterial GetUnshadedMaterial()
@@ -296,6 +318,13 @@ public static class GameResourceCache
 			_audioPools[resolvedBus] = pool;
 		}
 
+		ulong currentFrame = Engine.GetProcessFrames();
+		bool alwaysActiveBus = string.Equals(resolvedBus, "UI", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(resolvedBus, "Music", StringComparison.OrdinalIgnoreCase);
+		Node.ProcessModeEnum desiredProcessMode = alwaysActiveBus
+			? Node.ProcessModeEnum.Always
+			: Node.ProcessModeEnum.Pausable;
+
 		AudioStreamPlayer chosen = null;
 		for (int i = pool.Count - 1; i >= 0; i--)
 		{
@@ -305,7 +334,9 @@ public static class GameResourceCache
 				pool.RemoveAt(i);
 				continue;
 			}
-			if (!p.Playing)
+			ulong pid = p.GetInstanceId();
+			bool reservedThisFrame = _audioReservedEngineFrame.TryGetValue(pid, out ulong reservedFrame) && reservedFrame == currentFrame;
+			if (!p.Playing && !reservedThisFrame)
 			{
 				chosen = p;
 				break;
@@ -316,7 +347,8 @@ public static class GameResourceCache
 		{
 			chosen = new AudioStreamPlayer
 			{
-				Bus = resolvedBus
+				Bus = resolvedBus,
+				ProcessMode = desiredProcessMode
 			};
 			_audioPoolHost.AddChild(chosen);
 			pool.Add(chosen);
@@ -332,6 +364,8 @@ public static class GameResourceCache
 
 		if (chosen != null)
 		{
+			_audioReservedEngineFrame[chosen.GetInstanceId()] = currentFrame;
+			chosen.ProcessMode = desiredProcessMode;
 			chosen.Bus = resolvedBus;
 			chosen.Stream = stream;
 			chosen.PitchScale = Mathf.Clamp(pitchScale, 0.25f, 4.0f);

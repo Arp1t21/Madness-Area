@@ -11,7 +11,10 @@ public partial class Fireball : Area2D
 	public float ExplosionRadius = 45.0f;
 	public Player OwnerPlayer = null;
 
+	private const float MaxLifetimeSeconds = 5.0f;
 	private Vector2 _startPos;
+	private Vector2 _prevPos;
+	private float _elapsedLifetime = 0.0f;
 	private CpuParticles2D _trail;
 	private PointLight2D _fireballLight;
 	private bool _isDestroyed = false;
@@ -20,11 +23,25 @@ public partial class Fireball : Area2D
 	public override void _Ready()
 	{
 		Scale = Vector2.One;
+		if (!Direction.IsFinite() || Direction.LengthSquared() < 0.0001f)
+		{
+			Direction = Vector2.Right;
+		}
+		else
+		{
+			Direction = Direction.Normalized();
+		}
+		if (!float.IsFinite(Speed) || Speed <= 0.01f) Speed = 200.0f;
+		if (!float.IsFinite(Range) || Range <= 0.01f) Range = 135.0f;
+
 		_startPos = GlobalPosition;
+		_prevPos = GlobalPosition;
+		_elapsedLifetime = 0.0f;
 		Material = GameResourceCache.GetUnshadedMaterial();
 
-		CollisionLayer = 0;
-		CollisionMask = 1 | 2 | 4;
+		if (!IsInGroup("PlayerWeapon")) AddToGroup("PlayerWeapon");
+		CollisionLayer = 4u;
+		CollisionMask = 1u | 64u | 128u;
 
 		var fireGlowTex = GameResourceCache.GetRadialGlowTexture(
 			new Color(1.0f, 0.92f, 0.65f, 1.0f),
@@ -78,6 +95,9 @@ public partial class Fireball : Area2D
 
 		if (_trail != null)
 		{
+			_trail.LocalCoords = false;
+			_trail.Material = GameResourceCache.GetUnshadedMaterial();
+			_trail.Texture ??= DungeonVisuals.GetPixelSquareTexture();
 			_trail.Direction = -Direction;
 		}
 
@@ -104,11 +124,45 @@ public partial class Fireball : Area2D
 		AreaEntered += OnAreaEntered;
 	}
 
+	public override void _ExitTree()
+	{
+		BodyEntered -= OnBodyEntered;
+		AreaEntered -= OnAreaEntered;
+		base._ExitTree();
+	}
+
 	public override void _PhysicsProcess(double delta)
 	{
 		if (_isDestroyed) return;
 
-		Position += Direction * Speed * (float)delta;
+		float dt = (float)delta;
+		_elapsedLifetime += dt;
+		if (_elapsedLifetime >= MaxLifetimeSeconds)
+		{
+			Explode();
+			return;
+		}
+
+		_prevPos = GlobalPosition;
+		Vector2 step = Direction * Speed * dt;
+		if (step.LengthSquared() > 9.0f)
+		{
+			var space = GetWorld2D()?.DirectSpaceState;
+			if (space != null)
+			{
+				var query = PhysicsRayQueryParameters2D.Create(_prevPos, _prevPos + step, 1u);
+				query.HitFromInside = false;
+				var hit = space.IntersectRay(query);
+				if (hit != null && hit.Count > 0)
+				{
+					if (hit.ContainsKey("position")) GlobalPosition = hit["position"].AsVector2();
+					Explode();
+					return;
+				}
+			}
+		}
+
+		Position += step;
 
 		if (GlobalPosition.DistanceTo(_startPos) >= Range)
 		{
@@ -132,9 +186,11 @@ public partial class Fireball : Area2D
 
 	private void OnAreaEntered(Area2D area)
 	{
-		if (area.IsInGroup("enemy"))
+		if (area == null) return;
+		Node parent = area.GetParent();
+		if (parent is ExplosiveBomb || parent is MimicChest || area.IsInGroup("enemy"))
 		{
-			HandleCollision(area.GetParent());
+			HandleCollision(parent);
 		}
 	}
 
@@ -143,6 +199,26 @@ public partial class Fireball : Area2D
 		if (_isDestroyed || hitNode == null || hitNode.IsQueuedForDeletion()) return;
 
 		if (hitNode.IsInGroup("Player")) return;
+
+		if (hitNode is ExplosiveBomb bomb)
+		{
+			if (NetworkManager.Instance == null || NetworkManager.Instance.IsServerAuthority)
+			{
+				bomb.TriggerByWeaponHit();
+			}
+			Explode();
+			return;
+		}
+
+		if (hitNode is MimicChest mimic)
+		{
+			if (NetworkManager.Instance == null || NetworkManager.Instance.IsServerAuthority)
+			{
+				mimic.WakeUp(Damage);
+			}
+			Explode();
+			return;
+		}
 
 		// Пробиваем врагов насквозь, нанося урон ровно один раз за каст
 		if (hitNode is Enemy enemy)

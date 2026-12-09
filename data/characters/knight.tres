@@ -1,7 +1,7 @@
 [gd_resource type="Resource" script_class="PlayerData" load_steps=13 format=3 uid="uid://dcxm4c4jhx4nm"]
 
 [ext_resource type="Script" uid="uid://qqaqh6s4vgb4" path="res://scripts/resources/PlayerData.cs" id="1_5owmk"]
-[ext_resource type="Resource" uid="uid://cn8ow4frinymq" path="res://data/waepons/axe.tres" id="1_axe"]
+[ext_resource type="Resource" uid="uid://cn8ow4frinymq" path="res://data/weapons/axe.tres" id="1_axe"]
 [ext_resource type="Texture2D" uid="uid://j6f2v8fti8c6" path="res://assets/sprites/knights/knight_f_hit_anim_f0.png" id="2_hit"]
 [ext_resource type="Texture2D" uid="uid://dbi0dsab85mre" path="res://assets/sprites/knights/knight_f_idle_anim_f0.png" id="3_idle0"]
 [ext_resource type="Texture2D" uid="uid://pv5vd88caknp" path="res://assets/sprites/knights/knight_f_idle_anim_f1.png" id="4_idle1"]

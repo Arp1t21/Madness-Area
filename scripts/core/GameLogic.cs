@@ -11,6 +11,22 @@ public static class GameLogic
 	public const int MaxAbilityLevel = 4;
 
 	/// <summary>
+	/// Normalizes legacy "res://data/waepons/" paths to "res://data/weapons/" so old saves and network payloads stay compatible.
+	/// </summary>
+	public static string NormalizeWeaponResourcePath(string path)
+	{
+		if (string.IsNullOrWhiteSpace(path)) return "";
+		string trimmed = path.Trim().Replace('\\', '/');
+		const string legacyPrefix = "res://data/waepons/";
+		const string modernPrefix = "res://data/weapons/";
+		if (trimmed.StartsWith(legacyPrefix, StringComparison.OrdinalIgnoreCase))
+		{
+			return modernPrefix + trimmed.Substring(legacyPrefix.Length);
+		}
+		return trimmed;
+	}
+
+	/// <summary>
 	/// Resolves the PlayerData .tres resource path for a hero name (defaults to Knight).
 	/// </summary>
 	public static string ResolveCharacterDataPath(string characterName)
@@ -147,6 +163,139 @@ public static class GameLogic
 
 		keyBinds[action] = newKey;
 		return conflictingAction;
+	}
+
+	/// <summary>
+	/// Resolves loaded keybinds against defaults and reserved keys, guaranteeing no two actions share the same key.
+	/// When an action's default key was already claimed by an earlier custom binding, assigns the first unused default key.
+	/// </summary>
+	public static Dictionary<string, TKey> ResolveLoadedKeyBinds<TKey>(
+		IList<string> actionOrder,
+		IDictionary<string, TKey> defaults,
+		IDictionary<string, TKey> loaded,
+		ISet<TKey> reservedKeys,
+		TKey unsetKey) where TKey : notnull
+	{
+		var result = new Dictionary<string, TKey>(StringComparer.Ordinal);
+		if (actionOrder == null || defaults == null) return result;
+
+		var comparer = EqualityComparer<TKey>.Default;
+		var usedKeys = new HashSet<TKey>(comparer);
+		var needsFallback = new List<string>();
+
+		foreach (string action in actionOrder)
+		{
+			if (string.IsNullOrEmpty(action)) continue;
+			TKey candidate = unsetKey;
+
+			if (loaded != null && loaded.TryGetValue(action, out TKey loadedKey) &&
+				!comparer.Equals(loadedKey, unsetKey) &&
+				(reservedKeys == null || !reservedKeys.Contains(loadedKey)) &&
+				!usedKeys.Contains(loadedKey))
+			{
+				candidate = loadedKey;
+			}
+			else if (defaults.TryGetValue(action, out TKey defKey) &&
+				!comparer.Equals(defKey, unsetKey) &&
+				(reservedKeys == null || !reservedKeys.Contains(defKey)) &&
+				!usedKeys.Contains(defKey))
+			{
+				candidate = defKey;
+			}
+
+			if (!comparer.Equals(candidate, unsetKey))
+			{
+				result[action] = candidate;
+				usedKeys.Add(candidate);
+			}
+			else
+			{
+				result[action] = unsetKey;
+				needsFallback.Add(action);
+			}
+		}
+
+		if (needsFallback.Count > 0)
+		{
+			foreach (string action in needsFallback)
+			{
+				foreach (string defAction in actionOrder)
+				{
+					if (defaults.TryGetValue(defAction, out TKey spareKey) &&
+						!comparer.Equals(spareKey, unsetKey) &&
+						(reservedKeys == null || !reservedKeys.Contains(spareKey)) &&
+						!usedKeys.Contains(spareKey))
+					{
+						result[action] = spareKey;
+						usedKeys.Add(spareKey);
+						break;
+					}
+				}
+			}
+		}
+
+		return result;
+	}
+
+	// --- Canonical Ability Formulas ---
+
+	public static float CalculateAbility1Damage(
+		int level,
+		float baseDamage,
+		float damagePerLevel,
+		float weaponDamageMultiplier,
+		float ability1DamageMultiplier)
+	{
+		int effLevel = Math.Clamp(Math.Max(1, level), 1, MaxAbilityLevel);
+		return (baseDamage + (effLevel - 1) * damagePerLevel) * weaponDamageMultiplier * ability1DamageMultiplier;
+	}
+
+	public static float CalculateAbility1Radius(float ability1RadiusMultiplier, float baseRadius = 45.0f)
+	{
+		return baseRadius * Math.Clamp(ability1RadiusMultiplier, 1.0f, 2.5f);
+	}
+
+	public static float CalculateAbility2PassiveReduction(int level)
+	{
+		if (level <= 0) return 0.0f;
+		int effLevel = Math.Clamp(level, 1, MaxAbilityLevel);
+		return Math.Clamp(0.05f + (effLevel - 1) * 0.05f, 0.0f, 0.75f);
+	}
+
+	public static float CalculateAbility2Duration(int level, float baseDuration = 2.5f, float perLevel = 0.7f)
+	{
+		int effLevel = Math.Clamp(Math.Max(1, level), 1, MaxAbilityLevel);
+		return baseDuration + (effLevel - 1) * perLevel;
+	}
+
+	public static float CalculateAbility2PulseDamage(
+		int level,
+		float weaponDamageMultiplier,
+		float ability2DamageMultiplier,
+		float basePulse = 4.0f,
+		float perLevel = 3.0f)
+	{
+		int effLevel = Math.Clamp(Math.Max(1, level), 1, MaxAbilityLevel);
+		return (basePulse + effLevel * perLevel) * weaponDamageMultiplier * ability2DamageMultiplier;
+	}
+
+	public static float CalculateAbility2Radius(
+		float ability2RadiusMultiplier,
+		bool hasFrostAegis,
+		float baseRadius = 52.0f)
+	{
+		return baseRadius * Math.Clamp(ability2RadiusMultiplier, 1.0f, 2.5f) * (hasFrostAegis ? 1.25f : 1.0f);
+	}
+
+	/// <summary>
+	/// 80° / 100° hysteresis for horizontal weapon &amp; character sprite flipping to prevent vertical-aim jitter.
+	/// </summary>
+	public static bool ResolveWeaponFlipH(float angleRadians, bool currentFlipLeft)
+	{
+		float absDeg = MathF.Abs(angleRadians * (180.0f / MathF.PI));
+		if (absDeg > 100.0f) return true;
+		if (absDeg < 80.0f) return false;
+		return currentFlipLeft;
 	}
 
 	public enum HorizontalWallSide
